@@ -38,10 +38,10 @@ function pfPurger(){
 // ---------------------------------------------------------------------------------------------- outils
 const pfToutes=()=>[...cases,...state.newCases];
 const pfCas=()=>pfToutes()[state.selected]||null;
-const PF_ETAPES=[['dce','Pièces du DCE'],['analyse','Analyse du DCE'],['fiche','Fiche & GO / NO GO'],['metres','Métrés'],
- ['fournisseurs','Prix fournisseurs'],['dpgf','Chiffrage & DPGF'],['memoire','Mémoire technique'],['final','Dossier & dépôt']];
+const PF_ETAPES=[['dce','Pièces du DCE'],['analyse','Analyse du DCE'],['fiche','Fiche & GO / NO GO'],['metres','Chiffrage & métrés'],
+ ['fournisseurs','Prix fournisseurs'],['dpgf','DPGF'],['memoire','Mémoire technique'],['final','Dossier & dépôt']];
 const PF_TITRES={dashboard:'Tableau de bord',affaires:'Consultations',parametres:'Paramètres',...Object.fromEntries(PF_ETAPES)};
-let pfOnglets={dpgf:'acheteur',memoire:'redaction'};
+let pfOnglets={metres:'',memoire:'redaction'};
 let pfResume={};                     // par consultation : fichiers, alertes, dpgf, contrôle (tableau de bord)
 
 function pfDate(v){
@@ -77,9 +77,9 @@ function pfEtats(id){
   dce:nb(['dce'])?'fait':'afaire',
   analyse:an&&an.analyse?(ouvertes?'encours':'fait'):'afaire',
   fiche:fiche.decision?'fait':(Object.values(fiche).some(v=>typeof v==='string'&&v.trim()&&v!=='verifier'&&v!==id)?'encours':'afaire'),
-  metres:(metresStore[id]||[]).length?'fait':'afaire',
+  metres:(ctx.lines||[]).length&&(ctx.lines||[]).every(l=>l.price!=null&&l.qty!=null)?'fait':((ctx.lines||[]).length||(metresStore[id]||[]).length?'encours':'afaire'),
   fournisseurs:(ctx.offers||[]).length?'fait':'afaire',
-  dpgf:dpgf.some(d=>d.saisies)||(sieDpgfA[id]&&sieDpgfA[id].vue&&sieDpgfA[id].vue.controles.pret)?((sieDpgfA[id]&&sieDpgfA[id].vue&&sieDpgfA[id].vue.controles.pret)?'fait':'encours'):((ctx.lines||[]).some(l=>l.price!=null)?'encours':'afaire'),
+  dpgf:(sieDpgfA[id]&&sieDpgfA[id].vue&&sieDpgfA[id].vue.controles.pret)?'fait':(dpgf.some(d=>d.saisies)?'encours':'afaire'),
   memoire:memos.some(m=>m.status==='Validé par SIE')?'fait':(rediges?'encours':'afaire'),
   final:ctl&&ctl.verdict==='pret'?'fait':(nb(['reponse','memoire','autre'])?'encours':'afaire'),
   _ouvertes:ouvertes,_verdict:ctl&&ctl.verdict,_libelle:ctl&&ctl.libelle,_fichiers:fichiers.length
@@ -218,16 +218,15 @@ function pfAnalyse(){
 // ---------------------------------------------------------------------------------------------- chiffrage & DPGF
 function pfChiffrageInterne(){
  const sum=lineTotal(),p=priceMissing();
- return `<section class="card"><div class="card-head"><div><h3>Chiffrage interne</h3><small>Postes de travail : quantités issues des métrés, prix issus des devis retenus ou saisis. Sert de source pour remplir la DPGF de l’acheteur.</small></div><div class="two-btns"><button class="btn sm" onclick="downloadCSV()">↓ CSV</button><button class="btn sm" onclick="sieDownloadExcel()">↓ Excel (modèle SIE)</button><button class="btn sm primary" onclick="addLine()">＋ Poste</button></div></div>
+ return `<section class="card"><div class="card-head"><div><h3>Chiffrage interne</h3><small>Quantités issues des métrés, prix issus des devis retenus ou saisis. Sert de source pour remplir la DPGF de l’acheteur.</small></div><div class="two-btns"><button class="btn sm" onclick="downloadCSV()">↓ CSV</button><button class="btn sm" onclick="sieDownloadExcel()">↓ Excel (modèle SIE)</button><button class="btn sm primary" onclick="addLine()">＋ Poste</button></div></div>
  <div class="card-body"><div class="grid3"><div class="mini"><small>Sous-total des postes chiffrés</small><strong id="subtotal">${e0(sum)}</strong></div><div class="mini"><small>Postes sans prix</small><strong id="nbmissing">${p}</strong></div><div class="mini"><small>Postes</small><strong>${state.lines.length}</strong></div></div></div>
  ${state.lines.length?`<div class="table-wrap"><table><thead><tr><th>Code</th><th>Désignation</th><th>U</th><th>Qté</th><th>PU HT (€)</th><th style="text-align:right">Total HT</th><th>État</th></tr></thead><tbody>${state.lines.map((x,i)=>`<tr><td>${esc(x.id)}</td><td><input class="field" style="width:100%;min-width:180px" value="${esc(x.name)}" onchange="state.lines[${i}].name=this.value"></td><td>${esc(x.unit)}</td><td><input class="field qty" type="number" min="0" step="any" value="${x.qty??''}" oninput="editLine(${i},'qty',this.value)"></td><td><input class="field price" type="number" min="0" step="any" placeholder="À compléter" value="${x.price??''}" oninput="editLine(${i},'price',this.value)"></td><td class="money" id="rowtotal-${i}">${x.price==null||x.qty==null?'—':euro(x.qty*x.price)}</td><td id="rowstatus-${i}"><span class="badge ${x.price==null||x.qty==null?'amber':'green'}">${x.price==null||x.qty==null?'À compléter':'Renseigné'}</span></td></tr>`).join('')}</tbody><tfoot><tr class="totalfoot"><td colspan="5">Sous-total</td><td class="money" id="sumfoot">${euro(sum)}</td><td></td></tr></tfoot></table></div>`
- :`<div class="card-body"><p class="small">Aucun poste. Importez les métrés (étape 4) puis transférez-les ici, ou ajoutez des postes manuellement.</p></div>`}
+ :`<div class="card-body"><p class="small">Aucun poste. Importez un fichier dans l’onglet « Métrés » puis transférez-le ici, ou ajoutez des postes à la main.</p></div>`}
  <div class="card-body" id="pricealerts">${state.lines.length?alertsHTML():''}</div></section>`;
 }
 function pfDpgf(){
- return pfTete('Chiffrage & DPGF','Le chiffrage interne alimente la DPGF de l’acheteur, seul fichier de prix remis avec l’offre.')
-  +pfTabs('dpgf',[['acheteur','DPGF de l’acheteur (à remettre)'],['interne','Chiffrage interne']])
-  +(pfOnglets.dpgf==='interne'?pfChiffrageInterne():sieDpgfSection().replace('class="card sectiongap"','class="card"'));
+ return pfTete('DPGF de l’acheteur','Seul fichier de prix remis avec l’offre. Quantités et prix se reprennent du chiffrage et des métrés.',`<button class="btn" onclick="pfOnglets.metres='chiffrage';go('metres')">← Chiffrage & métrés</button>`)
+  +sieDpgfSection().replace('class="card sectiongap"','class="card"');
 }
 
 // ---------------------------------------------------------------------------------------------- mémoire technique

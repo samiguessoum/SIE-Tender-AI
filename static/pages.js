@@ -204,6 +204,7 @@ metresFile=async function(input){await pfMetresFileOrig(input);if(metresPending)
 function pfMetresFeuille(i){metresSetSheet(i);pfMetresAuto(metresPending);render()}
 function pfMetresSupprimer(i){const l=metresStore[sieCurrentId()]||[];if(!l[i]||!confirm('Supprimer l’import « '+l[i].fileName+' » ?'))return;l.splice(i,1);sieQueueSave();render()}
 let pfMetresVoir=-1;
+function pfTransferer(i){const c=window.confirm;let ok=false;window.confirm=m=>ok=c(m);try{sieApplyMetres(i)}finally{window.confirm=c}if(ok){pfOnglets.metres='chiffrage';render()}}
 function pfMetresV2(){
  const id=sieCurrentId(),saved=metresStore[id]||[],p=metresPending&&metresPending.caseId===id?metresPending:null;
  let apercu='';
@@ -217,9 +218,13 @@ function pfMetresV2(){
    <div class="pf-grid4">${PF_COLS.map(([k,l])=>`<label class="pf-f"><span>${l}</span><select class="field" onchange="metresSetCol('${k}',Number(this.value));render()">${opt(k)}</select></label>`).join('')}</div></div>
    <div class="table-wrap pf-scroll"><table class="pf-table"><thead><tr><th>Réf.</th><th>Désignation</th><th>U</th><th class="right">Qté</th></tr></thead><tbody>${lignes.slice(0,40).map(r=>`<tr class="${pfNum(r.quantite)==null||!r.designation.trim()?'pf-ko':''}"><td>${esc(r.reference)}</td><td>${esc(r.designation)}</td><td>${esc(r.unite)}</td><td class="right">${esc(r.quantite)}</td></tr>`).join('')}</tbody></table></div>${lignes.length>40?`<p class="pf-note">… et ${lignes.length-40} autres lignes.</p>`:''}`);
  }
- const liste=saved.length?pfCarte(`Métrés enregistrés (${saved.length})`,'Transférez les quantités vérifiées vers le chiffrage interne : les postes de même code sont mis à jour, les prix déjà saisis sont conservés.','',`<div class="card-body">${saved.map((x,i)=>{const ok=x.rows.filter(r=>pfNum(r.quantite)!=null&&String(r.designation||'').trim()).length;return `<div class="pf-import"><div><b>${esc(x.fileName)}</b><div class="pf-sub muted">${esc(x.lot||'Lot à affecter')} · feuille ${esc(x.sheet||'')} · ${x.rows.length} ligne(s), ${ok} exploitable(s) · ${esc(x.importedAt||'')}</div></div><div class="pf-actions"><button class="btn sm" onclick="pfMetresVoir=${pfMetresVoir===i?-1:i};render()">${pfMetresVoir===i?'Masquer':'Voir'}</button><button class="btn sm primary" onclick="sieApplyMetres(${i})">→ Chiffrage</button><button class="btn sm ghost" onclick="pfMetresSupprimer(${i})">✕</button></div></div>${pfMetresVoir===i?`<div class="table-wrap pf-scroll"><table class="pf-table"><thead><tr><th>Réf.</th><th>Désignation</th><th>U</th><th class="right">Qté</th></tr></thead><tbody>${x.rows.map(r=>`<tr><td>${esc(r.reference)}</td><td>${esc(r.designation)}</td><td>${esc(r.unite)}</td><td class="right">${esc(r.quantite)}</td></tr>`).join('')}</tbody></table></div>`:''}`}).join('')}</div>`):'';
- return pfTete('Métrés','Importez le fichier de quantités de SIE (Excel ou CSV). Les colonnes sont reconnues automatiquement et restent modifiables.',state.lines.length?`<button class="btn" onclick="go('dpgf');pfOnglets.dpgf='interne'">Chiffrage interne (${state.lines.length} postes) →</button>`:'')
- +pfCarte('Importer un fichier de métrés','Formats : .xlsx, .xlsm, .csv. Lecture sur le serveur SIE.','',`<div class="card-body"><label class="pf-drop"><input type="file" accept=".xlsx,.xlsm,.csv" onchange="metresFile(this)"><b>⇧ Choisir un fichier</b><span>ou glissez-le ici</span></label></div>`)
+ const liste=saved.length?pfCarte(`Métrés enregistrés (${saved.length})`,'Transférez les quantités vérifiées vers le chiffrage : les postes de même code sont mis à jour, les prix déjà saisis sont conservés.','',`<div class="card-body">${saved.map((x,i)=>{const ok=x.rows.filter(r=>pfNum(r.quantite)!=null&&String(r.designation||'').trim()).length;return `<div class="pf-import"><div><b>${esc(x.fileName)}</b><div class="pf-sub muted">${esc(x.lot||'Lot à affecter')} · feuille ${esc(x.sheet||'')} · ${x.rows.length} ligne(s), ${ok} exploitable(s) · ${esc(x.importedAt||'')}</div></div><div class="pf-actions"><button class="btn sm" onclick="pfMetresVoir=${pfMetresVoir===i?-1:i};render()">${pfMetresVoir===i?'Masquer':'Voir'}</button><button class="btn sm primary" onclick="pfTransferer(${i})">→ Chiffrage</button><button class="btn sm ghost" onclick="pfMetresSupprimer(${i})">✕</button></div></div>${pfMetresVoir===i?`<div class="table-wrap pf-scroll"><table class="pf-table"><thead><tr><th>Réf.</th><th>Désignation</th><th>U</th><th class="right">Qté</th></tr></thead><tbody>${x.rows.map(r=>`<tr><td>${esc(r.reference)}</td><td>${esc(r.designation)}</td><td>${esc(r.unite)}</td><td class="right">${esc(r.quantite)}</td></tr>`).join('')}</tbody></table></div>`:''}`}).join('')}</div>`):'';
+ const onglet=pfOnglets.metres||(state.lines.length?'chiffrage':'metres');
+ const tabs=`<div class="pf-tabs">${[['chiffrage',`Chiffrage <b class="pf-count-b">${state.lines.length}</b>`],['metres',`Métrés <b class="pf-count-b">${saved.length}</b>`]].map(([k,l])=>`<button class="${onglet===k?'on':''}" onclick="pfOnglets.metres='${k}';render()">${l}</button>`).join('')}</div>`;
+ const tete=pfTete('Chiffrage & métrés','Importez les quantités de SIE (Excel ou CSV), puis chiffrez chaque poste. Le chiffrage alimente les demandes de prix et la DPGF de l’acheteur.',`<button class="btn" onclick="go('dpgf')">DPGF de l’acheteur →</button>`);
+ if(onglet==='chiffrage')return tete+tabs+pfChiffrageInterne();
+ return tete+tabs
+ +pfCarte('Importer un fichier de métrés','Formats : .xlsx, .xlsm, .csv. Les colonnes sont reconnues automatiquement et restent modifiables.','',`<div class="card-body"><label class="pf-drop"><input type="file" accept=".xlsx,.xlsm,.csv" onchange="metresFile(this)"><b>⇧ Choisir un fichier</b><span>ou glissez-le ici</span></label></div>`)
  +apercu+liste+(!p&&!saved.length?`<p class="pf-note">Astuce : une ligne par ouvrage, avec au minimum une désignation et une quantité. Les colonnes Unité et Référence améliorent le rapprochement avec la DPGF de l’acheteur.</p>`:'');
 }
 
@@ -255,13 +260,13 @@ function pfRetirerDevis(id){if(!confirm('Retirer ce devis et ses prix ?'))return
 function pfAppliquerPrix(){
  let n=0;state.lines.forEach(l=>{const o=sieOffers.find(x=>x.id===sieSelected[l.id]);if(o&&o.prices[l.id]!==undefined){l.price=o.prices[l.id];l.sieSupplier=o.supplier;n++}});
  if(!n){alert('Aucun prix retenu à appliquer.');return}
- if(!confirm(n+' prix unitaire(s) vont être reportés dans le chiffrage interne. Confirmez que les devis ont été vérifiés (conformité, délais, conditions).'))return;
- sieQueueSave();render();toast(n+' prix reportés dans le chiffrage interne.');
+ if(!confirm(n+' prix unitaire(s) vont être reportés dans le chiffrage. Confirmez que les devis ont été vérifiés (conformité, délais, conditions).'))return;
+ sieQueueSave();render();toast(n+' prix reportés dans le chiffrage.');
 }
 function pfFournisseursV2(){
  const lignes=state.lines;
  const tete=pfTete('Prix fournisseurs','Demandez des prix pour les postes du chiffrage, puis comparez les devis reçus et retenez une offre par poste.');
- if(!lignes.length)return tete+pfCarte('Aucun poste à chiffrer','','',pfVide('Les demandes de prix partent des postes du chiffrage interne. Importez d’abord les métrés.',`<button class="btn primary" onclick="go('metres')">Importer les métrés →</button> <button class="btn" onclick="pfOnglets.dpgf='interne';go('dpgf')">Saisir des postes</button>`));
+ if(!lignes.length)return tete+pfCarte('Aucun poste à chiffrer','','',pfVide('Les demandes de prix partent des postes du chiffrage. Importez d’abord les métrés.',`<button class="btn primary" onclick="pfOnglets.metres='metres';go('metres')">Importer les métrés →</button> <button class="btn" onclick="pfOnglets.metres='chiffrage';go('metres')">Saisir des postes</button>`));
  const tabs=`<div class="pf-tabs">${[['demandes',`Demandes de prix <b class="pf-count-b">${sieRequests.filter(r=>r.consultation===sieCurrentId()).length}</b>`],['devis',`Devis reçus & comparatif <b class="pf-count-b">${sieOffers.length}</b>`]].map(([k,l])=>`<button class="${pfPrixOnglet===k?'on':''}" onclick="pfPrixOnglet='${k}';render()">${l}</button>`).join('')}</div>`;
  const fs=pfFournisseurs();
  let corps='';
