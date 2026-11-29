@@ -224,7 +224,7 @@ function pfDpgf(){
 
 // ---------------------------------------------------------------------------------------------- mémoire technique
 const PF_ARCHIVES='ARCHIVES-SIE';
-let pfArchives=null;
+let pfArchives=null,pfIASection='';
 async function pfChargerArchives(){try{pfArchives=(await sieJson('/api/files/'+PF_ARCHIVES)).files.filter(f=>f.category==='memoire')}catch(e){pfArchives=[]}if(state.view==='memoire')render()}
 async function pfEnvoyerVers(consultation,file,category){
  const path=file.webkitRelativePath||file.name;
@@ -266,7 +266,8 @@ function pfMemoire(){
  entete+=`</div>${lots.length===1&&lots[0].numero==='À définir'?`<div class="card-body" style="padding-top:0"><p class="small">Cochez les lots retenus dans la <a href="#" onclick="go('fiche');return false">fiche GO / NO GO</a> pour rédiger un mémoire par lot.</p></div>`:''}</section>`;
  let corps='';
  if(!cfg.mode)corps='<p class="small">Choisissez le type de mémoire ci-dessus.</p>';
- else if(pfOnglets.memoire==='ia')corps=sieIAPanel().replace('class="card sectiongap"','class="card"');
+ else if(pfOnglets.memoire==='ia'){corps=sieIAPanel().replace('class="card sectiongap"','class="card"').replace('(Documents, catégorie « Mémoire technique »)','dans l’onglet « Bibliothèque SIE »');
+  if(pfIASection)corps=corps.replace(/(<select id="sie-ia-section"[^>]*>)([\s\S]*?)(<\/select>)/,(m,a,b,c)=>a+b.replace(/ selected/g,'').replace(`value="${pfIASection}"`,`value="${pfIASection}" selected`)+c);}
  else if(pfOnglets.memoire==='archives'){
   if(pfArchives===null)pfChargerArchives();
   corps=`<section class="card"><div class="card-head"><div><h3>Bibliothèque des mémoires SIE</h3><small>Anciens mémoires validés : ils servent de base à l’assistant IA et à la recherche. Stockés sur le serveur SIE, jamais envoyés en entier.</small></div><label class="btn primary sm" style="cursor:pointer">＋ Ajouter des mémoires<input type="file" multiple accept=".pdf,.docx,.txt,.md" style="display:none" onchange="pfImporterArchives(this)"></label></div>
@@ -279,12 +280,15 @@ function pfMemoire(){
   const {lot}=sieMemoCurrent(),m=sieMemoGet(lot),key=sieMemoKey(lot);
   const faites=sieMemoSections.filter(([k])=>String(m.sections[k]||'').trim()).length;
   corps=`<section class="card"><div class="card-head"><div><h3>${cfg.mode==='unique'?'Mémoire commun':(/^lot/i.test(lot.numero)?'':'Lot ')+esc(lot.numero)+' — '+esc(lot.intitule)}</h3><small>${faites}/${sieMemoSections.length} sections rédigées</small></div></div>
-  <div class="card-body"><div class="grid3"><label>Responsable<input class="field" value="${esc(m.owner)}" oninput="sieMemoField('${esc(key)}','owner',this.value)"></label><label>Statut<select class="field" onchange="sieMemoField('${esc(key)}','status',this.value);render()">${['Brouillon','À compléter','En relecture','Validé par SIE'].map(x=>`<option ${m.status===x?'selected':''}>${x}</option>`).join('')}</select></label><label>Date de validation<input class="field" type="date" value="${esc(m.date)}" onchange="sieMemoField('${esc(key)}','date',this.value)"></label></div>
-  ${sieMemoSections.map(([k,t],i)=>`<details class="pf-section" ${String(m.sections[k]||'').trim()||i===0?'open':''}><summary><span class="pf-dot ${String(m.sections[k]||'').trim()?'fait':'afaire'}">${String(m.sections[k]||'').trim()?'●':'○'}</span> ${esc(t)}</summary><textarea class="field" rows="7" oninput="sieMemoEdit('${esc(key)}','${k}',this.value)" placeholder="Réponse de SIE pour cette section. Utilisez l’assistant IA pour un premier brouillon sourcé.">${esc(m.sections[k]||'')}</textarea></details>`).join('')}</div></section>`;
+  <div class="card-body"><div class="pf-grid3"><label class="pf-f"><span>Responsable</span><input class="field" value="${esc(m.owner)}" oninput="sieMemoField('${esc(key)}','owner',this.value)"></label><label class="pf-f"><span>Statut</span><select class="field" onchange="sieMemoField('${esc(key)}','status',this.value);render()">${['Brouillon','À compléter','En relecture','Validé par SIE'].map(x=>`<option ${m.status===x?'selected':''}>${x}</option>`).join('')}</select></label><label class="pf-f"><span>Date de validation</span><input class="field" type="date" value="${esc(m.date)}" onchange="sieMemoField('${esc(key)}','date',this.value)"></label></div>
+  ${sieMemoSections.map(([k,t],i)=>`<details class="pf-section" ${String(m.sections[k]||'').trim()||i===0?'open':''}><summary><span class="pf-dot ${String(m.sections[k]||'').trim()?'fait':'afaire'}">${String(m.sections[k]||'').trim()?'●':'○'}</span> ${esc(t)}<button class="btn sm pf-ia-btn" onclick="event.preventDefault();pfIASection='${k}';pfOnglet('memoire','ia')">✦ IA</button></summary><textarea class="field" rows="7" oninput="sieMemoEdit('${esc(key)}','${k}',this.value)" placeholder="Réponse de SIE pour cette section. Utilisez l’assistant IA pour un premier brouillon sourcé.">${esc(m.sections[k]||'')}</textarea></details>`).join('')}</div></section>`;
  }
  return pfTete('Mémoire technique','Rédaction par section, assistant IA sourcé, bibliothèque des anciens mémoires et exigences du DCE.',`<button class="btn" onclick="sieMemoExport()">↓ Données</button><button class="btn primary" onclick="pfSyncVigilances();sieMemoPrint()">📄 PDF / Imprimer</button>`)
   +entete+pfTabs('memoire',[['redaction','Rédaction'],['ia','✦ Assistant IA'],['archives','Bibliothèque SIE'],['vigilances',`Exigences du DCE (${vig.length})`]])+corps;
 }
+
+const pfIAInsererOrig=sieIAInserer;
+sieIAInserer=function(){const avant=JSON.stringify(sieMemoStore);pfIAInsererOrig();if(JSON.stringify(sieMemoStore)!==avant){pfIASection='';pfOnglets.memoire='redaction';render()}};
 
 // ---------------------------------------------------------------------------------------------- dossier de réponse & dépôt
 async function pfDeposer(input){

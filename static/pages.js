@@ -1,0 +1,346 @@
+/* SIE-Tender-AI — pages de la plateforme (réécriture des écrans hérités de la maquette).
+   Chargé après plateforme.js : remplace les vues de PF_VUES. Aucun contenu fictif. */
+'use strict';
+
+// ---------------------------------------------------------------------------------------------- outils d'affichage
+const pfCarte=(titre,sous,actions,corps,cls='')=>`<section class="card pf-card ${cls}"><div class="card-head"><div><h3>${titre}</h3>${sous?`<small>${sous}</small>`:''}</div>${actions?`<div class="pf-actions">${actions}</div>`:''}</div>${corps}</section>`;
+const pfVide=(texte,action='')=>`<div class="pf-vide"><p>${texte}</p>${action}</div>`;
+const pfNum=v=>{const n=Number(String(v??'').replace(/\s/g,'').replace(',','.'));return Number.isFinite(n)?n:null};
+const pfAttr=v=>esc(String(v??'')).replace(/'/g,'&#39;');
+function pfJs(v){return esc(JSON.stringify(String(v??''))).replace(/'/g,'&#39;')}
+let pfOccupe={};   // actions longues en cours (analyse, suppression…)
+
+// ---------------------------------------------------------------------------------------------- statut des consultations
+const PF_STATUTS=['En préparation','Déposée','Gagnée','Perdue','Abandonnée'];
+const pfStatutCas=c=>PF_STATUTS.includes(c.status)?c.status:'En préparation';
+const PF_STATUT_COULEUR={'En préparation':'blue','Déposée':'amber','Gagnée':'green','Perdue':'red','Abandonnée':'gray'};
+const pfBadgeStatut=c=>`<span class="badge ${PF_STATUT_COULEUR[pfStatutCas(c)]}">${esc(pfStatutCas(c))}</span>`;
+function pfChangerStatut(i,v){const c=pfToutes()[i];if(!c)return;c.status=v;sieQueueSave();render()}
+
+async function pfSupprimerConsultation(i){
+ const c=pfToutes()[i];if(!c)return;
+ const fichiers=(await sieJson('/api/files/'+encodeURIComponent(c.id)).catch(()=>({files:[]}))).files||[];
+ if(!confirm(`Supprimer définitivement la consultation ${c.id} ?\n\n${fichiers.length} fichier(s), la fiche, le chiffrage et le mémoire seront effacés. Cette action est irréversible.`))return;
+ if(prompt(`Pour confirmer, saisissez la référence ${c.id} :`)!==c.id){toast('Suppression annulée.');return}
+ pfOccupe.suppression=true;render();
+ try{
+  for(const f of fichiers)await sieApi('/api/files/'+encodeURIComponent(c.id)+'/'+f.id,{method:'DELETE'});
+  for(const arr of [cases,state.newCases]){const k=arr.findIndex(x=>x.id===c.id);if(k>=0)arr.splice(k,1)}
+  for(const store of [sieContexts,state.fiches,metresStore,state.dceImports,sieMemoSettings,sieMemoActiveLot,sieAnalyses,sieDpgfA,sieControle,sieFileCache])if(store)delete store[c.id];
+  for(const k of Object.keys(sieMemoStore))if(k.startsWith(c.id+'::'))delete sieMemoStore[k];
+  state.selected=0;const n=pfCas();if(n)sieLoadContext(n.id);
+  const r=await fetch('/api/state',{method:'PUT',headers:{'Content-Type':'application/json','X-SIE-Suppression':'confirmee'},body:JSON.stringify(sieSnapshot())});
+  if(!r.ok)throw new Error((await r.json().catch(()=>({}))).detail||r.statusText);
+  delete pfResume[c.id];toast('Consultation '+c.id+' supprimée.');
+ }catch(e){alert('Suppression incomplète : '+e.message)}
+ pfOccupe.suppression=false;render();
+}
+
+// ---------------------------------------------------------------------------------------------- tableau de bord
+const pfDashboardBase=pfDashboard;
+function pfDashboardV2(){
+ const all=pfToutes();
+ if(!all.length)return pfDashboardBase();
+ if(all.some(c=>!pfResume[c.id]))pfRafraichirResume();
+ const L=all.map((c,i)=>({c,i,e:pfEtats(c.id),ech:pfEcheance(c),dec:pfDecision(c.id),st:pfStatutCas(c)}));
+ const enCours=L.filter(x=>x.st==='En préparation'&&x.dec!=='NO GO');
+ const urgentes=enCours.filter(x=>x.ech.j!=null&&x.ech.j>=0&&x.ech.j<=7);
+ const alertes=enCours.reduce((s,x)=>s+x.e._ouvertes,0);
+ const deposees=L.filter(x=>['Déposée','Gagnée','Perdue'].includes(x.st));
+ const gagnees=L.filter(x=>x.st==='Gagnée').length,perdues=L.filter(x=>x.st==='Perdue').length;
+ enCours.sort((a,b)=>(a.ech.j??9999)-(b.ech.j??9999));
+ const avance=e=>PF_ETAPES.filter(([k])=>e[k]==='fait').length;
+ const ligne=x=>{const p=pfProchaine(x.c.id);return `<tr class="clickrow" onclick="pfOuvrir(${x.i})">
+  <td><div class="pf-ref">${esc(x.c.id)} ${x.dec?`<span class="badge ${x.dec==='GO'?'green':'red'}">${esc(x.dec)}</span>`:''}</div><div class="pf-sub">${esc(x.c.name||'')}</div><div class="pf-sub muted">${esc(x.c.client||'')}</div></td>
+  <td class="nowrap">${esc(x.ech.txt)}<div>${x.st==='En préparation'?pfBadgeJ(x.ech.j):pfBadgeStatut(x.c)}</div></td>
+  <td><div class="pf-mini">${PF_ETAPES.map(([k,l])=>`<i class="${x.e[k]}" title="${esc(l)}"></i>`).join('')}</div><div class="pf-sub">${avance(x.e)}/8${x.e._ouvertes?` · <span class="pf-warn">${x.e._ouvertes} alerte(s)</span>`:''}</div></td>
+  <td class="right">${x.st==='En préparation'&&x.ech.j!=null&&x.ech.j<0?`<select class="field sm" onclick="event.stopPropagation()" onchange="pfChangerStatut(${x.i},this.value)"><option>Remise passée : statut ?</option>${PF_STATUTS.slice(1).map(s=>`<option>${s}</option>`).join('')}</select>`:p&&x.st==='En préparation'?`<button class="btn sm" onclick="event.stopPropagation();pfOuvrir(${x.i},'${p[0]}')">${esc(p[1])} →</button>`:''}</td></tr>`};
+ const table=rows=>`<div class="table-wrap"><table class="pf-table"><thead><tr><th>Consultation</th><th>Remise</th><th>Avancement</th><th></th></tr></thead><tbody>${rows.map(ligne).join('')}</tbody></table></div>`;
+ const autres=L.filter(x=>!enCours.includes(x));
+ const jour=new Date().toLocaleDateString('fr-FR',{weekday:'long',day:'numeric',month:'long'});
+ return pfTete('Tableau de bord',`${jour.charAt(0).toUpperCase()+jour.slice(1)} · ${enCours.length} consultation(s) en préparation`,`<button class="btn primary" onclick="go('affaires')">＋ Nouvelle consultation</button>`)
+ +`<div class="pf-kpis">
+  <div class="pf-kpi"><span>En préparation</span><b>${enCours.length}</b><small>${all.length} au total</small></div>
+  <div class="pf-kpi ${urgentes.length?'warn':''}"><span>Remises sous 7 jours</span><b>${urgentes.length}</b><small>${urgentes.length?esc(urgentes.map(x=>x.c.id).join(', ')):'Aucune urgence'}</small></div>
+  <div class="pf-kpi ${alertes?'warn':''}"><span>Alertes DCE ouvertes</span><b>${alertes}</b><small>Sur les dossiers en préparation</small></div>
+  <div class="pf-kpi"><span>Offres déposées</span><b>${deposees.length}</b><small>${gagnees} gagnée(s) · ${perdues} perdue(s)</small></div></div>`
+ +pfCarte('En préparation','Triées par date de remise. Cliquez une ligne pour ouvrir la consultation à sa prochaine étape.','',enCours.length?table(enCours):pfVide('Aucune consultation en préparation.',`<button class="btn" onclick="go('affaires')">＋ Créer une consultation</button>`))
+ +(autres.length?`<details class="pf-fold"><summary>Déposées, terminées ou NO GO (${autres.length})</summary>${table(autres)}</details>`:'');
+}
+
+// ---------------------------------------------------------------------------------------------- consultations
+let pfFiltre={q:'',statut:''},pfNouveau=false;
+function pfAffairesV2(){
+ const all=pfToutes(),c=pfCas();
+ if(all.some(x=>!pfResume[x.id]))pfRafraichirResume();
+ const q=pfFiltre.q.toLowerCase();
+ const liste=all.map((x,i)=>({x,i})).filter(({x})=>(!pfFiltre.statut||pfStatutCas(x)===pfFiltre.statut)&&(!q||[x.id,x.name,x.client].join(' ').toLowerCase().includes(q)));
+ const form=pfCarte('Nouvelle consultation','La référence de l’acheteur sert d’identifiant : lettres, chiffres, points et tirets.','',`<div class="card-body"><form id="sie-create-case" onsubmit="event.preventDefault();pfCreer()">
+  <div class="pf-grid2"><label class="pf-f"><span>Référence *</span><input class="field" name="id" required maxlength="60" pattern="[A-Za-z0-9._-]+" placeholder="ex. MX25-132"></label><label class="pf-f"><span>Date limite de remise</span><input class="field" type="date" name="deadline"></label>
+  <label class="pf-f"><span>Intitulé du marché *</span><input class="field" name="name" required></label><label class="pf-f"><span>Acheteur *</span><input class="field" name="client" required></label></div>
+  <div class="pf-row-end"><button class="btn primary">Créer et importer le DCE →</button></div></form></div>`);
+ const table=all.length?pfCarte(`Consultations (${all.length})`,'',`<input class="field pf-search" placeholder="Rechercher…" value="${pfAttr(pfFiltre.q)}" oninput="pfFiltre.q=this.value;pfRafraichirListe()"><select class="field" onchange="pfFiltre.statut=this.value;render()"><option value="">Tous statuts</option>${PF_STATUTS.map(s=>`<option ${pfFiltre.statut===s?'selected':''}>${s}</option>`).join('')}</select>`,
+  `<div class="table-wrap" id="pf-liste"><table class="pf-table"><thead><tr><th>Consultation</th><th>Remise</th><th>Statut</th><th>Étapes</th></tr></thead><tbody>${liste.map(({x,i})=>{const e=pfEtats(x.id),ech=pfEcheance(x);
+  return `<tr class="clickrow${i===state.selected?' pf-sel':''}" onclick="pfChoisirLigne(${i})"><td><div class="pf-ref">${esc(x.id)}</div><div class="pf-sub">${esc(x.name||'')} · ${esc(x.client||'')}</div></td><td class="nowrap">${esc(ech.txt)} ${pfStatutCas(x)==='En préparation'?pfBadgeJ(ech.j):''}</td><td>${pfBadgeStatut(x)}${pfDecision(x.id)?` <span class="badge ${pfDecision(x.id)==='GO'?'green':'red'}">${esc(pfDecision(x.id))}</span>`:''}</td><td><div class="pf-mini">${PF_ETAPES.map(([k,l])=>`<i class="${e[k]}" title="${esc(l)}"></i>`).join('')}</div></td></tr>`}).join('')||'<tr><td colspan="4" class="muted">Aucun résultat.</td></tr>'}</tbody></table></div>`):'';
+ const ech=c&&pfDate(c.deadline);
+ const detail=c?pfCarte(`${esc(c.id)}`,'Informations générales de la consultation sélectionnée.',`<button class="btn primary sm" onclick="pfOuvrir(${state.selected})">Ouvrir le dossier →</button>`,`<div class="card-body"><div class="pf-grid2">
+  <label class="pf-f span2"><span>Intitulé</span><input class="field" value="${pfAttr(c.name)}" onchange="sieEditCase('name',this.value);setTimeout(render)"></label>
+  <label class="pf-f span2"><span>Acheteur</span><input class="field" value="${pfAttr(c.client)}" onchange="sieEditCase('client',this.value);setTimeout(render)"></label>
+  <label class="pf-f"><span>Date limite de remise</span><input class="field" type="date" value="${ech?ech.toLocaleDateString('sv-SE'):''}" onchange="sieEditCase('deadline',this.value);render()"></label>
+  <label class="pf-f"><span>Statut</span><select class="field" onchange="pfChangerStatut(${state.selected},this.value)">${PF_STATUTS.map(s=>`<option ${pfStatutCas(c)===s?'selected':''}>${s}</option>`).join('')}</select></label>
+  <label class="pf-f"><span>Montant estimé HT (€)</span><input class="field" type="number" min="0" step="1000" value="${c.amount||''}" onchange="sieEditCase('amount',Number(this.value)||0)"></label></div>
+  <div class="pf-danger"><span>Supprimer la consultation et tous ses fichiers.</span><button class="btn sm danger" ${pfOccupe.suppression?'disabled':''} onclick="pfSupprimerConsultation(${state.selected})">${pfOccupe.suppression?'Suppression…':'Supprimer'}</button></div></div>`):'';
+ return pfTete('Consultations','Une consultation par appel d’offres : DCE, analyse, chiffrage, mémoire et dossier de réponse sont rangés à part.',all.length?`<button class="btn ${pfNouveau?'':'primary'}" onclick="pfNouveau=!pfNouveau;render();setTimeout(()=>document.querySelector('#sie-create-case input')?.focus(),30)">${pfNouveau?'Annuler':'＋ Nouvelle consultation'}</button>`:'')
+  +(all.length?(pfNouveau?form:'')+`<div class="pf-split"><div>${table}</div><div>${detail}</div></div>`:form);
+}
+function pfChoisirLigne(i){sieSelectCase(Number(i))}
+function pfRafraichirListe(){clearTimeout(pfRafraichirListe.t);pfRafraichirListe.t=setTimeout(()=>{const el=document.activeElement,pos=el&&el.selectionStart;render();const s=document.querySelector('.pf-search');if(s){s.focus();try{s.setSelectionRange(pos,pos)}catch(e){}}},180)}
+function pfCreer(){
+ const avant=pfToutes().length;sieCreateCase();
+ if(pfToutes().length>avant){const c=pfCas();if(c){c.status='En préparation';c.lot=''}pfNouveau=false;sieQueueSave()}
+}
+
+// ---------------------------------------------------------------------------------------------- analyse du DCE
+let pfAnaOnglet='synthese',pfAlerteFiltre='ouvertes';
+async function pfAnalyser(){
+ if(pfOccupe.analyse)return;pfOccupe.analyse=true;render();
+ try{await sieScanDce()}finally{pfOccupe.analyse=false;delete pfResume[sieCurrentId()];render()}
+}
+function pfAnalyseV2(){
+ const id=sieCurrentId(),a=sieAnalyses[id];
+ if(!a){sieAnalyses[id]={chargement:true};sieLoadAnalyse(id).then(()=>{if(state.view==='analyse'&&sieCurrentId()===id)render()})}
+ const nbDce=sieFiles().filter(f=>f.category==='dce').length;
+ const btn=`<button class="btn ${a&&a.analyse?'':'primary'}" ${pfOccupe.analyse||!nbDce?'disabled':''} onclick="pfAnalyser()">${pfOccupe.analyse?'<span class="pf-spin"></span> Analyse en cours…':a&&a.analyse?'↻ Relancer l’analyse':'⌕ Analyser le DCE'}</button>`;
+ const tete=pfTete('Analyse du DCE','Lecture des pièces par ordre de priorité (questions-réponses, RC, CCAP, cadre de réponse, CCTP). Chaque information indique la pièce et la page d’où elle vient.',btn+(a&&a.analyse?`<button class="btn primary" onclick="siePrefillFiche()">▧ Pré-remplir la fiche</button>`:''));
+ if(!nbDce)return tete+pfCarte('Aucune pièce du DCE','','',pfVide('Importez d’abord le DCE de la consultation.',`<button class="btn primary" onclick="go('dce')">Importer le DCE →</button>`));
+ if(!a||a.chargement)return tete+pfCarte('Chargement…','','','<div class="card-body"><p class="muted">Lecture de la dernière analyse…</p></div>');
+ if(!a.analyse)return tete+pfCarte('Pas encore d’analyse','','',pfVide(`${nbDce} pièce(s) importée(s). Lancez l’analyse : comptez de quelques secondes à une minute selon la taille du DCE.`+(a.erreur?`<br><span class="pf-warn">${esc(a.erreur)}</span>`:'')));
+ const an=a.analyse,f=an.fiche,s=an.synthese,al=a.alertes||[];
+ const ouvertes=al.filter(x=>!['Traité','Sans objet'].includes(x.statut));
+ const qr=(an.vigilances_qr||[]).filter(v=>v.motifs.length);
+ const onglets=[['synthese','Synthèse'],['criteres','Critères & pièces exigées'],['alertes',`Alertes <b class="pf-count-b ${ouvertes.length?'warn':''}">${ouvertes.length}</b>`],['qr',`Questions-réponses <b class="pf-count-b">${qr.length}</b>`],['pieces',`Pièces lues <b class="pf-count-b">${s.documents_lus}/${s.documents}</b>`]];
+ const tabs=`<div class="pf-tabs">${onglets.map(([k,l])=>`<button class="${pfAnaOnglet===k?'on':''}" onclick="pfAnaOnglet='${k}';render()">${l}</button>`).join('')}</div>`;
+ const date=a.date?new Date(a.date).toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'}):'';
+ const bandeau=`<div class="pf-kpis small4"><div class="pf-kpi"><span>Pièces lues</span><b>${s.documents_lus}</b><small>sur ${s.documents} (plans et archives non lus)</small></div><div class="pf-kpi"><span>Informations trouvées</span><b>${s.champs_extraits.length}</b><small>${s.champs_a_verifier.length} à vérifier</small></div><div class="pf-kpi ${ouvertes.length?'warn':''}"><span>Alertes ouvertes</span><b>${ouvertes.length}</b><small>sur ${al.length}</small></div><div class="pf-kpi"><span>Questions-réponses</span><b>${s.questions_reponses}</b><small>${date?'analyse du '+esc(date):''}</small></div></div>`;
+ let corps='';
+ if(pfAnaOnglet==='synthese'){
+  const lignes=SIE_CHAMPS.map(([k,l])=>{const c=f[k]||{};let v=c.valeur;
+   if(k==='visite'&&c.statut==='extrait')v=(v==='oui'?'Obligatoire':'Non obligatoire')+(c.creneaux&&c.creneaux.length?' — '+c.creneaux.join(' ; '):'')+(c.rendez_vous?' — '+c.rendez_vous:'')+(c.contacts&&c.contacts.length?' — '+c.contacts.join(', '):'');
+   return `<tr><th>${l}</th><td>${c.statut==='extrait'?esc(v):'<span class="badge amber">À vérifier</span>'}${c.historique&&c.historique.length?`<div class="pf-sub muted">Remplace : ${c.historique.map(x=>esc(x.valeur)).join(', ')}</div>`:''}</td><td class="right">${c.statut==='extrait'?sieSrc(c):''}</td></tr>`}).join('');
+  const lots=(f.lots&&f.lots.valeur||[]);
+  const retenus=new Set(((state.fiches[id]||{}).lots||[]).filter(l=>l.retenu).map(l=>String(l.numero)));
+  corps=pfCarte('Informations de la consultation','Survolez une source pour voir l’extrait du document.','',`<div class="table-wrap"><table class="pf-kv">${lignes}</table></div>`)
+   +pfCarte(`Lots (${lots.length})`,lots.length?'Cochez les lots auxquels SIE répond dans la fiche GO / NO GO.':'',lots.length?`<button class="btn sm" onclick="go('fiche')">Fiche GO / NO GO →</button>`:'',lots.length?`<div class="table-wrap"><table class="pf-table">${lots.map(l=>`<tr><td class="nowrap"><b>${esc(l.numero)}</b> ${retenus.has(String(l.numero))?'<span class="badge green">Retenu</span>':''}</td><td>${l.sous_lots&&l.sous_lots.length?l.sous_lots.map(x=>esc(x.numero+' '+x.intitule)).join('<br>'):esc(l.intitule)}</td></tr>`).join('')}</table></div>`:pfVide('Aucun lot identifié : marché non alloti ou à vérifier dans le RC.'));
+ }else if(pfAnaOnglet==='criteres'){
+  const crit=(f.criteres&&f.criteres.valeur||[]);
+  const pieces=(f.pieces_exigees&&f.pieces_exigees.valeur||[]);
+  const heures=(f.heures_insertion&&f.heures_insertion.valeur||[]);
+  corps=pfCarte('Critères de jugement des offres',f.criteres&&f.criteres.source?sieSrc(f.criteres):'','',crit.length?`<div class="card-body pf-crit">${crit.map(c=>`<div class="pf-crit-l"><div><b>${esc(c.code)}. ${esc(c.libelle)}</b></div><div class="pf-crit-p">${c.poids} ${esc(c.unite||'')}</div></div>${c.sous_criteres.map(x=>`<div class="pf-crit-l sub"><div>${esc(x.code)} ${esc(x.libelle)}</div><div class="pf-crit-p">${x.poids}</div></div>`).join('')}`).join('')}</div>`:pfVide('Critères non trouvés : à vérifier dans le RC.'))
+   +pfCarte(`Pièces exigées par le RC (${pieces.length})`,'Le contrôle final vérifie leur présence dans le dossier de réponse.','',pieces.length?`<div class="table-wrap"><table class="pf-table"><thead><tr><th>Pièce</th><th>Groupe</th><th></th><th class="right">Source</th></tr></thead>${pieces.map(p=>`<tr><td>${esc(p.piece)}</td><td class="muted">${esc(p.groupe||'')}</td><td>${p.eliminatoire?'<span class="badge red">Éliminatoire</span>':''}${p.obligatoire?'':'<span class="badge gray">Facultatif</span>'}</td><td class="right">${sieSrc(p)}</td></tr>`).join('')}</table></div>`:pfVide('Liste non trouvée : à vérifier dans le RC.'))
+   +(heures.length?pfCarte('Clause d’insertion sociale','','',`<div class="card-body">${heures.map(h=>`<span class="pf-pill">${esc(h.element)} : <b>${h.heures} h</b></span>`).join(' ')}</div>`):'');
+ }else if(pfAnaOnglet==='alertes'){
+  const liste=al.map((x,i)=>({x,i})).filter(({x})=>pfAlerteFiltre==='toutes'||(pfAlerteFiltre==='ouvertes'?!['Traité','Sans objet'].includes(x.statut):['Traité','Sans objet'].includes(x.statut)));
+  corps=pfCarte('Alertes et points de vigilance','Chaque alerte se vérifie dans la pièce source puis se classe. Les alertes « Bloquant » apparaissent au contrôle final.',`<div class="pf-seg">${[['ouvertes','Ouvertes'],['traitees','Traitées'],['toutes','Toutes']].map(([k,l])=>`<button class="${pfAlerteFiltre===k?'on':''}" onclick="pfAlerteFiltre='${k}';render()">${l}</button>`).join('')}</div>`,
+   liste.length?`<div class="card-body pf-alertes">${liste.map(({x})=>`<div class="pf-alerte ${x.statut==='Bloquant'?'bloq':x.priorite==='haute'?'haute':''}"><div class="pf-alerte-t"><span class="badge ${x.priorite==='haute'?'red':'amber'}">${esc(x.priorite||'normale')}</span> <span class="badge gray">${esc(x.categorie||'')}</span> <b>${esc(x.titre)}</b></div>${x.detail?`<div class="pf-sub">${esc(x.detail)}</div>`:''}<div class="pf-alerte-a">${sieSrc(x)}<select class="field sm" onchange="pfStatutAlerte(${x.id},this.value)">${SIE_STATUTS.map(t=>`<option${t===x.statut?' selected':''}>${t}</option>`).join('')}</select></div></div>`).join('')}</div>`:pfVide(pfAlerteFiltre==='ouvertes'?'Aucune alerte ouverte. ✓':'Aucune alerte.'));
+ }else if(pfAnaOnglet==='qr'){
+  const retenus=new Set(((state.fiches[id]||{}).lots||[]).filter(l=>l.retenu).map(l=>String(l.numero).replace(/^Lot\s*/,'').replace(/^Macro-lot\s*/,'ML')));
+  const tri=[...qr].sort((x,y)=>(y.lots.some(l=>retenus.has(l))?1:0)-(x.lots.some(l=>retenus.has(l))?1:0));
+  corps=pfCarte('Questions-réponses porteuses d’exigences','Les réponses de l’acheteur modifient le DCE. Celles qui citent un lot retenu sont en tête et surlignées.','',tri.length?`<div class="card-body">${tri.map(v=>{const cible=v.lots.some(l=>retenus.has(l));return `<div class="pf-qr ${cible?'cible':''}"><div><b>Q/R n°${v.question}</b> ${v.motifs.map(m=>`<span class="badge gray">${esc(m)}</span>`).join(' ')} ${v.lots.length?`<span class="badge ${cible?'amber':'blue'}">lot(s) ${esc(v.lots.join(', '))}</span>`:''} ${sieSrc(v)}</div><div class="pf-sub">${esc(v.texte)}</div></div>`}).join('')}</div>`:pfVide('Aucune question-réponse porteuse d’exigence.'));
+ }else{
+  const inv=an.inventaire||[];const groupes={};inv.forEach(x=>{(groupes[x.type_libelle]=groupes[x.type_libelle]||[]).push(x)});
+  corps=pfCarte('Pièces du DCE par type','Les pièces marquées « lue » ont été exploitées par l’analyse.','',`<div class="card-body">${Object.entries(groupes).sort((a,b)=>b[1].length-a[1].length).map(([g,arr])=>`<details class="pf-section"><summary>${esc(g)} <span class="badge gray">${arr.length}</span> ${arr.some(x=>x.lu)?`<span class="badge green">${arr.filter(x=>x.lu).length} lue(s)</span>`:''}</summary>${arr.map(x=>`<div class="pf-file"><span>${esc(x.relpath.split('/').pop())}</span>${x.lot?`<span class="badge blue">Lot ${esc(x.lot)}</span>`:''}${x.lu?'<span class="badge green">lue</span>':''}</div>`).join('')}</details>`).join('')}</div>`);
+ }
+ return tete+bandeau+tabs+corps+`<p class="pf-note">${esc(an.avertissement||'')}</p>`;
+}
+async function pfStatutAlerte(aid,statut){await sieAlerteStatut(aid,statut);delete pfResume[sieCurrentId()];render()}
+
+// ---------------------------------------------------------------------------------------------- fiche & GO / NO GO
+function pfFicheChamp(k,label,opts={}){
+ const f=ficheData(),src=((sieAnalyses[sieCurrentId()]||{}).fiche_interface)||{};
+ const v=f[k]??'',auto=v&&src[k]&&String(src[k])===String(v);
+ const input=opts.zone?`<textarea class="field" rows="${opts.zone}" oninput="ficheSet('${k}',this.value);pfFicheCompteur()">${esc(v)}</textarea>`
+  :opts.liste?`<input class="field" list="${opts.liste}" value="${pfAttr(v)}" oninput="ficheSet('${k}',this.value);pfFicheCompteur()">`
+  :`<input class="field" value="${pfAttr(v)}" placeholder="À vérifier" oninput="ficheSet('${k}',this.value);pfFicheCompteur()">`;
+ return `<label class="pf-f ${opts.large?'large':''}"><span>${label}${auto?' <i class="pf-auto" title="Repris du DCE par l’analyse">DCE</i>':''}</span>${input}</label>`;
+}
+function pfFicheOuiNon(k,label){const f=ficheData(),v=f[k]||'verifier';return `<div class="pf-f"><span>${label}</span><div class="pf-seg sm">${[['oui','Oui'],['non','Non'],['verifier','À vérifier']].map(([x,l])=>`<button type="button" class="${v===x?'on':''}" onclick="ficheSet('${k}','${x}');render()">${l}</button>`).join('')}</div></div>`}
+const PF_FICHE_CHAMPS=['intitule','reference','objet','lieu','dateLimite','questions','visiteDate','acheteur','moe','architecte','sps','ssi'];
+function pfFicheCompteur(){const f=ficheData(),n=PF_FICHE_CHAMPS.filter(k=>String(f[k]||'').trim()).length;const el=document.getElementById('pf-fiche-n');if(el)el.textContent=n+'/'+PF_FICHE_CHAMPS.length;sieQueueSave()}
+function pfDecider(d){const f=ficheData();if(d!=='GO'&&f.lots.some(l=>l.retenu)&&!confirm('Les lots cochés seront décochés. Continuer ?'))return;f.decision=d;if(d!=='GO')f.lots.forEach(l=>l.retenu=false);f.decisionDate=d?new Date().toLocaleDateString('fr-FR'):'';sieQueueSave();render()}
+function pfFicheV2(){
+ const id=sieCurrentId(),f=ficheData(),a=sieAnalyses[id];
+ if(!a){sieAnalyses[id]={chargement:true};sieLoadAnalyse(id).then(()=>{if(state.view==='fiche')render()})}
+ const go=f.decision==='GO',nb=PF_FICHE_CHAMPS.filter(k=>String(f[k]||'').trim()).length;
+ const vis=(sieSettings.visitors||[]).filter(v=>v.status!=='Inactif');
+ const actions=`${a&&a.fiche_interface?`<button class="btn" onclick="siePrefillFiche()">⌕ Pré-remplir depuis l’analyse</button>`:''}<button class="btn primary" onclick="fichePrint()">📄 Imprimer / PDF</button>`;
+ const decision=`<section class="card pf-card pf-decision ${go?'go':f.decision==='NO GO'?'nogo':''}"><div class="card-body"><div><h3>Décision de la direction</h3><small>${f.decision?`Décision ${esc(f.decision)}${f.decisionDate?' du '+esc(f.decisionDate):''}.`:'Aucune décision automatique : la direction tranche après lecture de la fiche.'}</small></div>
+  <div class="pf-seg lg">${[['GO','GO — répondre'],['NO GO','NO GO'],['','En attente']].map(([d,l])=>`<button class="${(f.decision||'')===d?'on':''} ${d==='GO'?'g':d?'r':''}" onclick="pfDecider('${d}')">${l}</button>`).join('')}</div></div></section>`;
+ const lots=pfCarte(`Lots du marché (${f.lots.length})`,go?'Cochez les lots auxquels SIE répond. Les autres restent listés pour l’analyse des interfaces.':'La sélection des lots s’ouvre après la décision GO.',`<button class="btn sm" onclick="ficheAddLot()">＋ Lot</button>`,
+  f.lots.length?`<div class="table-wrap"><table class="pf-table"><thead><tr><th style="width:70px">Répondre</th><th style="width:130px">N°</th><th>Intitulé exact</th><th></th></tr></thead><tbody>${f.lots.map((l,i)=>`<tr class="${l.retenu?'pf-sel':''}"><td class="center"><input type="checkbox" class="pf-check-lg" ${l.retenu?'checked':''} ${go?'':'disabled'} onchange="ficheLot(${i},'retenu',this.checked);sieQueueSave();render()"></td><td><input class="field" value="${pfAttr(l.numero)}" oninput="ficheLot(${i},'numero',this.value);sieQueueSave()"></td><td><input class="field" style="width:100%" value="${pfAttr(l.intitule)}" oninput="ficheLot(${i},'intitule',this.value);sieQueueSave()"></td><td class="right"><button class="btn sm ghost" title="Retirer" onclick="if(confirm('Retirer ce lot ?')){ficheRemoveLot(${i});sieQueueSave()}">✕</button></td></tr>`).join('')}</tbody></table></div>`
+  :pfVide('Aucun lot. Utilisez « Pré-remplir depuis l’analyse » ou ajoutez-les à la main.'));
+ return pfTete('Fiche de renseignement & GO / NO GO','Fiche selon le modèle SIE. Les champs marqués DCE ont été repris par l’analyse : vérifiez-les avant décision.',actions)
+ +decision
+ +`<div class="pf-split eq"><div>`
+ +pfCarte('Identification',`<span id="pf-fiche-n">${nb}/${PF_FICHE_CHAMPS.length}</span> champs renseignés`,'',`<div class="card-body pf-grid1">${pfFicheChamp('intitule','Intitulé de l’appel d’offres')}${pfFicheChamp('reference','Consultation n°')}${pfFicheChamp('objet','Objet du marché',{zone:2})}${pfFicheChamp('lieu','Lieu d’exécution')}</div>`)
+ +pfCarte('Acteurs du projet','','',`<div class="card-body pf-grid1">${pfFicheChamp('acheteur','Maître d’ouvrage')}${pfFicheChamp('moe','Maître d’œuvre')}${pfFicheChamp('architecte','Architecte')}${pfFicheChamp('sps','Coordonnateur SPS')}${pfFicheChamp('ssi','Coordonnateur SSI')}</div>`)
+ +`</div><div>`
+ +pfCarte('Dates','','',`<div class="card-body pf-grid1">${pfFicheChamp('dateLimite','Date et heure limites de remise')}${pfFicheChamp('questions','Date limite des questions')}${pfFicheChamp('visiteDate','Dates de visite',{zone:2})}</div>`)
+ +pfCarte('Visite de site','','',`<div class="card-body pf-grid1">${pfFicheOuiNon('visiteObligatoire','Visite obligatoire')}${pfFicheOuiNon('ficheVisite','Attestation de visite à joindre')}${pfFicheOuiNon('visiteRdv','Sur rendez-vous')}${pfFicheChamp('visiteContact','Contact pour la visite')}${pfFicheChamp('responsable','Responsable SIE de la visite',{liste:'pf-visiteurs'})}<datalist id="pf-visiteurs">${vis.map(v=>`<option value="${pfAttr(v.name)}">`).join('')}</datalist></div>`)
+ +`</div></div>`
+ +lots
+ +pfCarte('Commentaires de la direction','','',`<div class="card-body">${pfFicheChamp('commentaire','Observations, conditions de la décision, points à vérifier',{zone:3,large:true})}</div>`);
+}
+
+// ---------------------------------------------------------------------------------------------- métrés
+const PF_COLS=[['designation','Désignation',/d[ée]signation|libell|description|article|ouvrage/i],['unite','Unité',/^u(nit[ée])?$|unit[ée]/i],['quantite','Quantité',/qt|quantit/i],['reference','Référence / code',/r[ée]f|code|^n[°o]|^poste|^art/i]];
+function pfMetresAuto(p){
+ const rows=p.sheets[p.active].rows||[];let best=0,score=-1;
+ rows.slice(0,25).forEach((r,i)=>{const s=PF_COLS.filter(([,,re])=>r.some(c=>re.test(String(c).trim()))).length;if(s>score){score=s;best=i}});
+ p.headers=best;const h=rows[best]||[];
+ for(const [k,,re] of PF_COLS){const j=h.findIndex(c=>re.test(String(c).trim()));if(j>=0)p.columns[k]=j}
+}
+const pfMetresFileOrig=metresFile;
+metresFile=async function(input){await pfMetresFileOrig(input);if(metresPending){pfMetresAuto(metresPending);render()}input.value=''};
+function pfMetresFeuille(i){metresSetSheet(i);pfMetresAuto(metresPending);render()}
+function pfMetresSupprimer(i){const l=metresStore[sieCurrentId()]||[];if(!l[i]||!confirm('Supprimer l’import « '+l[i].fileName+' » ?'))return;l.splice(i,1);sieQueueSave();render()}
+let pfMetresVoir=-1;
+function pfMetresV2(){
+ const id=sieCurrentId(),saved=metresStore[id]||[],p=metresPending&&metresPending.caseId===id?metresPending:null;
+ let apercu='';
+ if(p){
+  const rows=p.sheets[p.active].rows||[],ncol=Math.min(40,Math.max(4,...rows.slice(0,60).map(r=>r.length)));
+  const h=rows[p.headers]||[];
+  const opt=k=>Array.from({length:ncol},(_,j)=>`<option value="${j}" ${p.columns[k]===j?'selected':''}>${String.fromCharCode(65+(j%26))}${j>=26?Math.floor(j/26):''}${h[j]?' — '+esc(String(h[j]).slice(0,30)):''}</option>`).join('');
+  const lignes=metresRows();const valides=lignes.filter(r=>pfNum(r.quantite)!=null&&r.designation.trim()).length;
+  apercu=pfCarte(`Aperçu : ${esc(p.fileName)}`,`${lignes.length} ligne(s) lue(s), ${valides} avec désignation et quantité valides. Vérifiez la correspondance des colonnes.`,`<button class="btn" onclick="metresPending=null;render()">Annuler</button><button class="btn primary" onclick="metresSave();sieQueueSave()">✓ Enregistrer les métrés</button>`,
+   `<div class="card-body"><div class="pf-grid4">${p.sheets.length>1?`<label class="pf-f"><span>Feuille</span><select class="field" onchange="pfMetresFeuille(this.value)">${p.sheets.map((s,i)=>`<option value="${i}" ${p.active===i?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label>`:''}<label class="pf-f"><span>Ligne d’en-tête</span><select class="field" onchange="metresPending.headers=Number(this.value);render()">${rows.slice(0,25).map((r,i)=>`<option value="${i}" ${p.headers===i?'selected':''}>Ligne ${i+1} — ${esc(r.filter(Boolean).slice(0,3).join(' · ').slice(0,40))}</option>`).join('')}</select></label><label class="pf-f"><span>Lot concerné</span><input class="field" value="${pfAttr(p.lot)}" placeholder="ex. Lot 3" oninput="metresSetLot(this.value)"></label></div>
+   <div class="pf-grid4">${PF_COLS.map(([k,l])=>`<label class="pf-f"><span>${l}</span><select class="field" onchange="metresSetCol('${k}',Number(this.value));render()">${opt(k)}</select></label>`).join('')}</div></div>
+   <div class="table-wrap pf-scroll"><table class="pf-table"><thead><tr><th>Réf.</th><th>Désignation</th><th>U</th><th class="right">Qté</th></tr></thead><tbody>${lignes.slice(0,40).map(r=>`<tr class="${pfNum(r.quantite)==null||!r.designation.trim()?'pf-ko':''}"><td>${esc(r.reference)}</td><td>${esc(r.designation)}</td><td>${esc(r.unite)}</td><td class="right">${esc(r.quantite)}</td></tr>`).join('')}</tbody></table></div>${lignes.length>40?`<p class="pf-note">… et ${lignes.length-40} autres lignes.</p>`:''}`);
+ }
+ const liste=saved.length?pfCarte(`Métrés enregistrés (${saved.length})`,'Transférez les quantités vérifiées vers le chiffrage interne : les postes de même code sont mis à jour, les prix déjà saisis sont conservés.','',`<div class="card-body">${saved.map((x,i)=>{const ok=x.rows.filter(r=>pfNum(r.quantite)!=null&&String(r.designation||'').trim()).length;return `<div class="pf-import"><div><b>${esc(x.fileName)}</b><div class="pf-sub muted">${esc(x.lot||'Lot à affecter')} · feuille ${esc(x.sheet||'')} · ${x.rows.length} ligne(s), ${ok} exploitable(s) · ${esc(x.importedAt||'')}</div></div><div class="pf-actions"><button class="btn sm" onclick="pfMetresVoir=${pfMetresVoir===i?-1:i};render()">${pfMetresVoir===i?'Masquer':'Voir'}</button><button class="btn sm primary" onclick="sieApplyMetres(${i})">→ Chiffrage</button><button class="btn sm ghost" onclick="pfMetresSupprimer(${i})">✕</button></div></div>${pfMetresVoir===i?`<div class="table-wrap pf-scroll"><table class="pf-table"><thead><tr><th>Réf.</th><th>Désignation</th><th>U</th><th class="right">Qté</th></tr></thead><tbody>${x.rows.map(r=>`<tr><td>${esc(r.reference)}</td><td>${esc(r.designation)}</td><td>${esc(r.unite)}</td><td class="right">${esc(r.quantite)}</td></tr>`).join('')}</tbody></table></div>`:''}`}).join('')}</div>`):'';
+ return pfTete('Métrés','Importez le fichier de quantités de SIE (Excel ou CSV). Les colonnes sont reconnues automatiquement et restent modifiables.',state.lines.length?`<button class="btn" onclick="go('dpgf');pfOnglets.dpgf='interne'">Chiffrage interne (${state.lines.length} postes) →</button>`:'')
+ +pfCarte('Importer un fichier de métrés','Formats : .xlsx, .xlsm, .csv. Lecture sur le serveur SIE.','',`<div class="card-body"><label class="pf-drop"><input type="file" accept=".xlsx,.xlsm,.csv" onchange="metresFile(this)"><b>⇧ Choisir un fichier</b><span>ou glissez-le ici</span></label></div>`)
+ +apercu+liste+(!p&&!saved.length?`<p class="pf-note">Astuce : une ligne par ouvrage, avec au minimum une désignation et une quantité. Les colonnes Unité et Référence améliorent le rapprochement avec la DPGF de l’acheteur.</p>`:'');
+}
+
+// ---------------------------------------------------------------------------------------------- prix fournisseurs
+let pfPrixOnglet='demandes',pfDemande={fournisseur:'',lignes:new Set(),q:''};
+const pfFournisseurs=()=>(sieSettings.suppliers||[]).filter(s=>s.status!=='Inactif');
+function pfFournisseurMail(s){const c=(s.contacts||[]).find(x=>x.email);return c?c.email:(s.email||'')}
+function pfAjoutRapideFournisseur(){
+ const nom=prompt('Nom du fournisseur :');if(!nom||!nom.trim())return;const mail=prompt('E-mail du contact (facultatif) :')||'';
+ const o={id:sieSettingsId(),name:nom.trim(),specialties:'',status:'Actif',contacts:mail.trim()?[{id:sieSettingsId(),name:'',role:'',email:mail.trim(),phone:''}]:[]};
+ sieSettings.suppliers.push(o);sieSettingsPersist();sieQueueSave();pfDemande.fournisseur=o.id;render();
+}
+function pfLigneDemande(i,on){on?pfDemande.lignes.add(i):pfDemande.lignes.delete(i);const el=document.getElementById('pf-dem-n');if(el)el.textContent=pfDemande.lignes.size}
+function pfToutesLignes(on){const q=pfDemande.q.toLowerCase();state.lines.forEach((l,i)=>{if(!q||(l.id+' '+l.name).toLowerCase().includes(q))on?pfDemande.lignes.add(i):pfDemande.lignes.delete(i)});render()}
+function pfCreerDemande(){
+ const s=(sieSettings.suppliers||[]).find(x=>x.id===pfDemande.fournisseur);if(!s){alert('Choisissez un fournisseur.');return}
+ const lignes=[...pfDemande.lignes].sort((a,b)=>a-b).map(i=>state.lines[i]).filter(Boolean);if(!lignes.length){alert('Cochez au moins un poste.');return}
+ const r={id:'DP-'+Date.now(),consultation:sieCurrentId(),supplier:{id:s.id,name:s.name,mail:pfFournisseurMail(s),category:s.specialties||''},created:new Date().toLocaleDateString('fr-FR'),
+  deadline:document.getElementById('pf-dem-date')?.value||'',notes:document.getElementById('pf-dem-notes')?.value.trim()||'',lines:lignes.map(l=>({ref:l.id,name:l.name,qty:l.qty,unit:l.unit})),ranges:[],cctp:'',status:'Brouillon'};
+ sieRequests.push(r);pfDemande.lignes=new Set();sieQueueSave();render();toast('Demande préparée pour '+s.name+'.');sieOpenEmail(sieRequests.length-1);
+}
+function pfDemandeStatut(i,v){const r=sieRequests[i];if(r){r.status=v;sieQueueSave();render()}}
+function pfSupprimerDemande(i){if(confirm('Supprimer cette demande de prix ?')){sieRequests.splice(i,1);sieQueueSave();render()}}
+function pfMoinsCher(){let n=0;state.lines.forEach(l=>{const o=sieOffers.filter(o=>o.prices[l.id]!==undefined).sort((a,b)=>a.prices[l.id]-b.prices[l.id])[0];if(o){sieSelected[l.id]=o.id;n++}});sieQueueSave();render();toast(n+' poste(s) : offre la moins chère présélectionnée. Vérifiez conformité et délais.')}
+function pfAjouterDevis(){
+ const f=document.getElementById('pf-dev-f')?.value,fam=document.getElementById('pf-dev-fam')?.value.trim();
+ const s=(sieSettings.suppliers||[]).find(x=>x.id===f);if(!s){alert('Choisissez le fournisseur du devis.');return}
+ sieOffers.push({id:'OFF-'+Date.now(),supplier:s.name,family:fam||'Devis',fileName:document.getElementById('pf-dev-file')?.files[0]?.name||'',received:new Date().toLocaleDateString('fr-FR'),prices:{}});
+ sieQueueSave();render();
+}
+function pfPrixDevis(id,ref,v){sieOfferPrice(id,ref,v);sieQueueSave()}
+function pfRetirerDevis(id){if(!confirm('Retirer ce devis et ses prix ?'))return;sieOffers=sieOffers.filter(x=>x.id!==id);Object.keys(sieSelected).forEach(k=>{if(sieSelected[k]===id)delete sieSelected[k]});sieQueueSave();render()}
+function pfAppliquerPrix(){
+ let n=0;state.lines.forEach(l=>{const o=sieOffers.find(x=>x.id===sieSelected[l.id]);if(o&&o.prices[l.id]!==undefined){l.price=o.prices[l.id];l.sieSupplier=o.supplier;n++}});
+ if(!n){alert('Aucun prix retenu à appliquer.');return}
+ if(!confirm(n+' prix unitaire(s) vont être reportés dans le chiffrage interne. Confirmez que les devis ont été vérifiés (conformité, délais, conditions).'))return;
+ sieQueueSave();render();toast(n+' prix reportés dans le chiffrage interne.');
+}
+function pfFournisseursV2(){
+ const lignes=state.lines;
+ const tete=pfTete('Prix fournisseurs','Demandez des prix pour les postes du chiffrage, puis comparez les devis reçus et retenez une offre par poste.');
+ if(!lignes.length)return tete+pfCarte('Aucun poste à chiffrer','','',pfVide('Les demandes de prix partent des postes du chiffrage interne. Importez d’abord les métrés.',`<button class="btn primary" onclick="go('metres')">Importer les métrés →</button> <button class="btn" onclick="pfOnglets.dpgf='interne';go('dpgf')">Saisir des postes</button>`));
+ const tabs=`<div class="pf-tabs">${[['demandes',`Demandes de prix <b class="pf-count-b">${sieRequests.filter(r=>r.consultation===sieCurrentId()).length}</b>`],['devis',`Devis reçus & comparatif <b class="pf-count-b">${sieOffers.length}</b>`]].map(([k,l])=>`<button class="${pfPrixOnglet===k?'on':''}" onclick="pfPrixOnglet='${k}';render()">${l}</button>`).join('')}</div>`;
+ const fs=pfFournisseurs();
+ let corps='';
+ if(pfPrixOnglet==='demandes'){
+  const q=pfDemande.q.toLowerCase();
+  const demandes=sieRequests.map((r,i)=>({r,i})).filter(({r})=>r.consultation===sieCurrentId());
+  corps=pfCarte('Nouvelle demande de prix','Choisissez le fournisseur, cochez les postes concernés : l’outil prépare l’e-mail et le tableau de quantités. Aucun envoi automatique.','',`<div class="card-body">
+   <div class="pf-grid3"><label class="pf-f"><span>Fournisseur</span><div class="pf-inline"><select class="field" style="flex:1" onchange="pfDemande.fournisseur=this.value"><option value="">— Choisir —</option>${fs.map(s=>`<option value="${s.id}" ${pfDemande.fournisseur===s.id?'selected':''}>${esc(s.name)}${s.specialties?' · '+esc(s.specialties):''}</option>`).join('')}</select><button class="btn sm" onclick="pfAjoutRapideFournisseur()" title="Ajouter un fournisseur">＋</button></div></label>
+   <label class="pf-f"><span>Retour souhaité avant le</span><input id="pf-dem-date" class="field" type="date"></label><label class="pf-f"><span>Consignes</span><input id="pf-dem-notes" class="field" placeholder="Équivalences acceptées, délais, fiches techniques…"></label></div>
+   <div class="pf-inline" style="margin:14px 0 8px"><input class="field pf-search" placeholder="Filtrer les postes…" value="${pfAttr(pfDemande.q)}" oninput="pfDemande.q=this.value;pfRafraichirPostes()"><button class="btn sm" onclick="pfToutesLignes(true)">Tout cocher</button><button class="btn sm" onclick="pfToutesLignes(false)">Tout décocher</button><span class="muted"><b id="pf-dem-n">${pfDemande.lignes.size}</b> poste(s) sélectionné(s)</span></div>
+   <div class="table-wrap pf-scroll" id="pf-postes"><table class="pf-table"><thead><tr><th></th><th>Code</th><th>Désignation</th><th class="right">Qté</th><th>U</th></tr></thead><tbody>${lignes.map((l,i)=>({l,i})).filter(({l})=>!q||(l.id+' '+l.name).toLowerCase().includes(q)).map(({l,i})=>`<tr><td><input type="checkbox" ${pfDemande.lignes.has(i)?'checked':''} onchange="pfLigneDemande(${i},this.checked)"></td><td class="nowrap">${esc(l.id)}</td><td>${esc(l.name)}</td><td class="right">${l.qty??'—'}</td><td>${esc(l.unit||'')}</td></tr>`).join('')}</tbody></table></div>
+   <div class="pf-row-end"><button class="btn primary" onclick="pfCreerDemande()">✉ Préparer la demande</button></div></div>`)
+  +pfCarte(`Demandes préparées (${demandes.length})`,'','',demandes.length?`<div class="card-body">${demandes.map(({r,i})=>`<div class="pf-import"><div><b>${esc(r.supplier.name)}</b> <span class="badge ${r.status==='Devis reçu'?'green':r.status==='Envoyée'?'blue':'gray'}">${esc(r.status&&r.status.startsWith('Brouillon')?'Brouillon':r.status||'Brouillon')}</span><div class="pf-sub muted">${r.lines.length} poste(s) · créée le ${esc(r.created)}${r.deadline?' · retour avant le '+esc(new Date(r.deadline).toLocaleDateString('fr-FR')):''}</div></div><div class="pf-actions"><select class="field sm" onchange="pfDemandeStatut(${i},this.value)">${['Brouillon','Envoyée','Devis reçu','Sans réponse'].map(s=>`<option ${(r.status||'').startsWith(s)?'selected':''}>${s}</option>`).join('')}</select><button class="btn sm" onclick="sieOpenEmail(${i})">✉ E-mail</button><button class="btn sm" onclick="sieMailCsv(${i})">↓ Quantités</button><button class="btn sm ghost" onclick="pfSupprimerDemande(${i})">✕</button></div></div>`).join('')}</div>`:pfVide('Aucune demande pour cette consultation.'));
+ }else{
+  const choisis=lignes.filter(l=>sieSelected[l.id]).length;
+  corps=pfCarte('Enregistrer un devis reçu','Saisissez ensuite les prix unitaires HT du devis pour chaque poste proposé.','',`<div class="card-body"><div class="pf-grid4"><label class="pf-f"><span>Fournisseur</span><select id="pf-dev-f" class="field"><option value="">— Choisir —</option>${fs.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label><label class="pf-f"><span>Objet / famille</span><input id="pf-dev-fam" class="field" placeholder="ex. Éclairage"></label><label class="pf-f"><span>Fichier du devis (référence)</span><input id="pf-dev-file" class="field" type="file"></label><div class="pf-f"><span>&nbsp;</span><button class="btn primary" onclick="pfAjouterDevis()">＋ Ajouter le devis</button></div></div></div>`)
+  +(sieOffers.length?pfCarte('Comparatif par poste',`${choisis}/${lignes.length} poste(s) avec une offre retenue. Le moins cher est en vert ; le choix reste le vôtre.`,`<button class="btn sm" onclick="pfMoinsCher()">Présélectionner le moins cher</button><button class="btn sm primary" onclick="pfAppliquerPrix()">Reporter au chiffrage</button>`,
+   `<div class="table-wrap pf-scroll tall"><table class="pf-table pf-comp"><thead><tr><th>Poste</th><th class="right">Qté</th>${sieOffers.map(o=>`<th class="center">${esc(o.supplier)}<div class="pf-sub muted">${esc(o.family)} <button class="btn sm ghost" title="Retirer ce devis" onclick="pfRetirerDevis('${o.id}')">✕</button></div></th>`).join('')}<th>Retenu</th></tr></thead><tbody>${lignes.map(l=>{const prix=sieOffers.map(o=>o.prices[l.id]).filter(v=>v!==undefined);const min=prix.length?Math.min(...prix):null;
+    return `<tr><td><b>${esc(l.id)}</b> ${esc(l.name)}</td><td class="right nowrap">${l.qty??'—'} ${esc(l.unit||'')}</td>${sieOffers.map(o=>`<td class="center"><input data-k="p-${o.id}-${pfAttr(l.id)}" class="field pf-prix ${o.prices[l.id]!==undefined&&o.prices[l.id]===min&&prix.length>1?'best':''} ${sieSelected[l.id]===o.id?'chosen':''}" type="number" min="0" step="0.01" value="${o.prices[l.id]??''}" placeholder="—" onchange="pfPrixDevis('${o.id}',${pfJs(l.id)},this.value);setTimeout(render)"></td>`).join('')}<td><select class="field sm" onchange="sieOfferChoose(${pfJs(l.id)},this.value);sieQueueSave();render()"><option value="">—</option>${sieOffers.filter(o=>o.prices[l.id]!==undefined).map(o=>`<option value="${o.id}" ${sieSelected[l.id]===o.id?'selected':''}>${esc(o.supplier)}</option>`).join('')}</select></td></tr>`}).join('')}</tbody></table></div>`):pfVide('Aucun devis enregistré.'));
+ }
+ return tete+tabs+corps+(fs.length?'':`<p class="pf-note">Aucun fournisseur dans le référentiel : ajoutez-les dans <a href="#" onclick="go('parametres');return false">Paramètres</a> ou avec le bouton ＋.</p>`);
+}
+function pfRafraichirPostes(){clearTimeout(pfRafraichirPostes.t);pfRafraichirPostes.t=setTimeout(()=>{const pos=document.activeElement&&document.activeElement.selectionStart;render();const s=document.querySelector('#app .pf-search');if(s){s.focus();try{s.setSelectionRange(pos,pos)}catch(e){}}},180)}
+
+// ---------------------------------------------------------------------------------------------- chiffrage : DPGF par lot retenu
+sieDpgfCharger=async function(docId){
+ const id=sieCurrentId(),st=sieDA();st.chargement=true;
+ try{
+  if(!st.fichiers)st.fichiers=(await sieJson('/api/dpgf/'+encodeURIComponent(id))).fichiers;
+  const retenus=((state.fiches[id]||{}).lots||[]).filter(l=>l.retenu).map(l=>String(l.numero).replace(/^Lot\s*/i,'').replace(/^Macro-lot\s*/i,'ML'));
+  const cible=docId||st.docId||(st.fichiers.find(f=>retenus.includes(String(f.lot)))||st.fichiers[0]||{}).id;
+  if(cible){st.docId=cible;st.vue=await sieJson('/api/dpgf/'+encodeURIComponent(id)+'/'+cible);st.propositions=null}
+ }catch(e){st.erreur=e.message}
+ st.chargement=false;if(state.view==='dpgf'&&sieCurrentId()===id)render();
+};
+
+// ---------------------------------------------------------------------------------------------- paramètres
+let pfParamOnglet='suppliers',pfParamOuvert='';
+const PF_PARAM={suppliers:['Fournisseurs',[['name','Raison sociale'],['specialties','Spécialités / familles']]],users:['Équipe SIE',[['last','Nom'],['first','Prénom'],['email','E-mail'],['role','Rôle',['Administrateur','Chargé d’affaires','Bureau d’études','Direction','Lecture seule']]]],visitors:['Visites de site',[['name','Nom et prénom'],['role','Fonction'],['phone','Téléphone'],['email','E-mail'],['zones','Secteurs couverts']]]};
+function pfParamAjouter(type){
+ const o={id:sieSettingsId(),status:'Actif'};PF_PARAM[type][1].forEach(([k,,opts])=>o[k]=opts?opts[1]:'');if(type==='suppliers')o.contacts=[];
+ sieSettings[type].push(o);pfParamOuvert=o.id;sieSettingsPersist();sieQueueSave();render();
+ setTimeout(()=>document.querySelector('.pf-param-open input')?.focus(),50);
+}
+function pfParamSet(type,id,k,v){const o=sieSettings[type].find(x=>x.id===id);if(o){o[k]=v;sieSettingsPersist();sieQueueSave()}}
+function pfParamSuppr(type,id){const o=sieSettings[type].find(x=>x.id===id);if(!o||!confirm('Supprimer « '+(o.name||[o.first,o.last].filter(Boolean).join(' ')||'cette fiche')+' » ?'))return;sieSettings[type]=sieSettings[type].filter(x=>x.id!==id);sieSettingsPersist();sieQueueSave();render()}
+function pfParamFermer(type,id){const o=sieSettings[type].find(x=>x.id===id);if(o&&!PF_PARAM[type][1].some(([k,,opts])=>!opts&&String(o[k]||'').trim())){sieSettings[type]=sieSettings[type].filter(x=>x.id!==id);sieSettingsPersist();sieQueueSave()}pfParamOuvert='';render()}
+function pfContact(id,cid,k,v){const o=sieSettings.suppliers.find(x=>x.id===id),c=o&&o.contacts.find(x=>x.id===cid);if(c){c[k]=v;sieSettingsPersist();sieQueueSave()}}
+function pfContactAjout(id){const o=sieSettings.suppliers.find(x=>x.id===id);if(o){o.contacts=o.contacts||[];o.contacts.push({id:sieSettingsId(),name:'',role:'',email:'',phone:''});sieSettingsPersist();sieQueueSave();render()}}
+function pfContactSuppr(id,cid){const o=sieSettings.suppliers.find(x=>x.id===id);if(o){o.contacts=o.contacts.filter(x=>x.id!==cid);sieSettingsPersist();sieQueueSave();render()}}
+function pfParametresV2(){
+ const type=pfParamOnglet,[titre,champs]=PF_PARAM[type],liste=sieSettings[type]||[];
+ const nom=o=>type==='users'?([o.first,o.last].filter(Boolean).join(' ')||'Nouvel utilisateur'):(o.name||(type==='suppliers'?'Nouveau fournisseur':'Nouvelle personne'));
+ const resume=o=>type==='suppliers'?[o.specialties,(o.contacts||[]).length+' contact(s)'].filter(Boolean).join(' · '):type==='users'?[o.role,o.email].filter(Boolean).join(' · '):[o.role,o.phone,o.zones].filter(Boolean).join(' · ');
+ const fiche=o=>`<div class="pf-param-open"><div class="pf-grid3">${champs.map(([k,l,opts])=>`<label class="pf-f"><span>${l}</span>${opts?`<select class="field" onchange="pfParamSet('${type}','${o.id}','${k}',this.value)">${opts.map(x=>`<option ${o[k]===x?'selected':''}>${esc(x)}</option>`).join('')}</select>`:`<input class="field" value="${pfAttr(o[k])}" oninput="pfParamSet('${type}','${o.id}','${k}',this.value)">`}</label>`).join('')}<label class="pf-f"><span>Statut</span><select class="field" onchange="pfParamSet('${type}','${o.id}','status',this.value);render()">${['Actif','Inactif'].map(x=>`<option ${o.status===x?'selected':''}>${x}</option>`).join('')}</select></label></div>
+  ${type==='suppliers'?`<div class="pf-contacts"><b>Contacts</b>${(o.contacts||[]).map(c=>`<div class="pf-grid4 pf-contact">${[['name','Nom'],['role','Fonction'],['email','E-mail'],['phone','Téléphone']].map(([k,l])=>`<label class="pf-f"><span>${l}</span><input class="field" value="${pfAttr(c[k])}" oninput="pfContact('${o.id}','${c.id}','${k}',this.value)"></label>`).join('')}<button class="btn sm ghost" onclick="pfContactSuppr('${o.id}','${c.id}')">✕</button></div>`).join('')}<button class="btn sm" onclick="pfContactAjout('${o.id}')">＋ Contact</button></div>`:''}
+  <div class="pf-row-end"><button class="btn sm danger" onclick="pfParamSuppr('${type}','${o.id}')">Supprimer</button><button class="btn sm primary" onclick="pfParamFermer('${type}','${o.id}')">Fermer</button></div></div>`;
+ const ia=sieIA.statut||{};
+ return pfTete('Paramètres','Référentiels partagés par toutes les consultations : fournisseurs, équipe et personnes disponibles pour les visites.')
+ +`<div class="pf-tabs">${Object.entries(PF_PARAM).map(([k,[l]])=>`<button class="${type===k?'on':''}" onclick="pfParamOnglet='${k}';pfParamOuvert='';render()">${l} <b class="pf-count-b">${(sieSettings[k]||[]).length}</b></button>`).join('')}<button class="${type==='systeme'?'on':''}" onclick="pfParamOnglet='systeme';render()">Système</button></div>`
+ +(type==='systeme'?pfCarte('Rédaction assistée par IA','','',`<div class="card-body pf-grid1"><div class="pf-kv-l"><span>État</span><b>${ia.configure?'<span class="badge green">Active</span>':'<span class="badge amber">Non configurée</span>'}</b></div><div class="pf-kv-l"><span>Modèle</span><b>${esc(ia.modele||'—')}</b></div><div class="pf-kv-l"><span>Point d’accès</span><b>${esc(ia.point_acces||'—')}</b></div><div class="pf-kv-l"><span>Mémoires dans la bibliothèque</span><b>${ia.archives_memoire??'—'}</b></div><p class="pf-note">La clé est lue dans le fichier ia.env du dossier de données du serveur ; elle n’est jamais affichée ni enregistrée dans la base.</p></div>`)
+  +pfCarte('Données','','',`<div class="card-body pf-grid1"><div class="pf-kv-l"><span>Enregistrement</span><b>${esc(sieStorageStatus)}</b></div><div class="pf-kv-l"><span>Consultations</span><b>${pfToutes().length}</b></div><p class="pf-note">Toutes les données sont sur le serveur SIE. Un historique des 200 dernières versions est conservé pour restauration.</p></div>`)
+ :pfCarte(titre,'',`<button class="btn primary sm" onclick="pfParamAjouter('${type}')">＋ Ajouter</button>`,liste.length?`<div class="card-body pf-param">${liste.map(o=>`<div class="pf-param-row ${o.status==='Inactif'?'off':''} ${pfParamOuvert===o.id?'open':''}"><div class="pf-param-h" onclick="${pfParamOuvert===o.id?`pfParamFermer('${type}','${o.id}')`:`pfParamOuvert='${o.id}';render()`}"><div><b>${esc(nom(o))}</b><div class="pf-sub muted">${esc(resume(o))}</div></div>${o.status==='Inactif'?'<span class="badge gray">Inactif</span>':''}<span class="muted">${pfParamOuvert===o.id?'▴':'▾'}</span></div>${pfParamOuvert===o.id?fiche(o):''}</div>`).join('')}</div>`:pfVide('Aucune fiche.',`<button class="btn" onclick="pfParamAjouter('${type}')">＋ Ajouter</button>`)));
+}
+
+// ---------------------------------------------------------------------------------------------- contrôle : libellés
+const pfControleSectionOrig=sieControleSection;
+sieControleSection=function(){return pfControleSectionOrig().replace('importées dans « Documents »','du dossier de réponse').replace('class="card sectiongap"','class="card pf-card"')};
+
+// ---------------------------------------------------------------------------------------------- confort : le champ actif garde le focus après un rafraîchissement
+const pfRenderSansFocus=render;
+render=function(){
+ const a=document.activeElement,k=a&&a.dataset&&a.dataset.k,pos=a&&typeof a.selectionStart==='number'?a.selectionStart:null;
+ const sx=window.scrollX,sy=window.scrollY;
+ pfRenderSansFocus();
+ if(k){const b=document.querySelector(`[data-k="${CSS.escape(k)}"]`);if(b){b.focus({preventScroll:true});if(pos!=null)try{b.setSelectionRange(pos,pos)}catch(e){}window.scrollTo(sx,sy)}}
+};
+
+// ---------------------------------------------------------------------------------------------- branchement
+Object.assign(PF_VUES,{dashboard:pfDashboardV2,affaires:pfAffairesV2,analyse:pfAnalyseV2,fiche:pfFicheV2,metres:pfMetresV2,fournisseurs:pfFournisseursV2,parametres:pfParametresV2});
+// La fiche pré-remplie revient sur la page fiche sans casser la navigation
+render();

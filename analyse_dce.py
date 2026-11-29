@@ -704,6 +704,15 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
         for v in vigilances:
             v['concerne_lot_retenu'] = bool(cibles & set(v['lots']))
 
+    # Une même alerte peut naître de deux copies identiques d'une pièce : on n'en garde qu'une.
+    uniques, deja = [], set()
+    for a in alertes:
+        cle = (a.get('titre'), a.get('detail'))
+        if cle not in deja:
+            deja.add(cle)
+            uniques.append(a)
+    alertes = uniques
+
     trouves = [k for k, v in fiche.items() if isinstance(v, dict) and v.get('statut') == 'extrait']
     manquants = [k for k, v in fiche.items() if isinstance(v, dict) and v.get('statut') == 'a_verifier']
     par_type = {}

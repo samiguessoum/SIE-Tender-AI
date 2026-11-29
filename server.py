@@ -168,7 +168,7 @@ def get_state():
 
 @app.get('/')
 def root():
-    return FileResponse(ROOT / 'static' / 'index.html')
+    return FileResponse(ROOT / 'static' / 'index.html', headers={'Cache-Control': 'no-cache'})
 
 
 @app.get('/api/health')
