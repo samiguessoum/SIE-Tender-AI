@@ -19,3 +19,6 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+
+# DCE de test déposés localement (confidentiels)
+DCE_TEST/
