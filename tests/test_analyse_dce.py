@@ -295,3 +295,39 @@ def test_rc_dates_par_lot_points_et_cases_a_cocher(tmp_path):
     assert [(x['code'], x['poids']) for x in c] == [('1', 45), ('2', 50), ('3', 5)] and len(c[1]['sous_criteres']) == 3
     assert "Chiffre d'affaires minimum exigé par lot" in titres and 'Au plus 2 lot(s) par candidat' in titres
     assert f['visite']['creneaux'] == ['27 mars 2026 à 9h00']
+
+
+RC_STYLE_TABLEAU = """RÈGLEMENT DE LA CONSULTATION
+Appel d’offres ouvert – Consultation n° 2026-XX-04 à 12
+Le présent règlement de la consultation concerne la rénovation d’un immeuble de bureaux. Il est établi en application des textes.
+La date limite de réception des plis (candidatures et offres) est fixée au : 30 juillet 2026 – 11h00
+Le délai de validité des offres est fixé à 6 mois à compter de la date limite de réception des offres.
+2.3. Variantes Aucune variante n'est autorisée.
+la consultation est décomposée en 3 lots : n° du lot Description 2026-XX-04 – Lot n°01 Installation de chantier
+2026-XX-05 – Lot n°02 Démolitions Gros œuvre 2026-XX-06 – Lot n°03 Espaces Verts 1.5. Prestations supplémentaires
+Un mémoire technique – limité à 30* pages hors annexes
+Les critères retenus pour le jugement des offres sont pondérés : N° Critères Pondération Principales pièces
+1 Offre de prix Incluant le respect du montant global. 40% AE / DPGF
+2 Qualité de la méthodologie Le candidat doit présenter une méthodologie. 45% Mémoire technique
+"""
+
+
+def test_rc_criteres_en_tableau_sur_deux_pages(tmp_path):
+    d = tmp_path / 'DCE'
+    d.mkdir()
+    (d / 'XX-RC.txt').write_text(RC_STYLE_TABLEAU, encoding='utf-8')
+    docs = _documents_depuis_dossier(d)
+    corpus_pages = [RC_STYLE_TABLEAU, 'Page 10 sur 12 3 Qualité sur les dispositifs QHSE Le candidat doit démontrer 15% Mémoire']
+    cache = tmp_path / 'cache'
+    cache.mkdir()
+    import json as _j
+    (cache / f"{docs[0]['sha256']}.json").write_text(_j.dumps(corpus_pages), encoding='utf-8')
+    f = A.analyser(docs, cache_dir=cache)['fiche']
+    assert f['objet']['valeur'].startswith('La rénovation d’un immeuble') or f['objet']['valeur'].startswith("La rénovation d'un immeuble")
+    assert f['date_limite']['iso'] == '2026-07-30T11:00'
+    assert f['validite_offres']['valeur'] == '6 mois'
+    assert f['variantes']['valeur'] == 'Non autorisées'
+    assert [l['intitule'] for l in f['lots']['valeur']] == ['Installation de chantier', 'Démolitions Gros œuvre', 'Espaces Verts']
+    assert f['memoire_pages']['valeur'] == '30 pages maximum'
+    assert [(c['libelle'], c['poids']) for c in f['criteres']['valeur']] == [
+        ('Offre de prix', 40), ('Qualité de la méthodologie', 45), ('Qualité sur les dispositifs QHSE', 15)]

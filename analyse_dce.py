@@ -457,7 +457,8 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
 
     r = (corpus.chercher(r'prestations suivantes\s*:\s*(.{10,300}?)\s*(?:■|[ÉE]l[ée]ments cl[ée]|$)', RC)
          or corpus.chercher(r'Objet du (?:contrat|march[ée])\s*:\s*(.{10,250}?)\s*(?:Type de|■|N[°o]\s|CPV|Pouvoir adjudicateur|Acheteur|Date limite|Lieu d|$)', PROC)
-         or corpus.chercher(r'(?:consultation|march[ée]s?|accord-cadre) (?:a|ont) pour objet\s*:?\s*(.{10,300}?)(?:\.\s|;\s|\s(?:LOT|Lot)\s*\d|$)', PROC))
+         or corpus.chercher(r'(?:consultation|march[ée]s?|accord-cadre) (?:a|ont) pour objet\s*:?\s*(.{10,300}?)(?:\.\s|;\s|\s(?:LOT|Lot)\s*\d|$)', PROC)
+         or corpus.chercher(r"pr[ée]sente? (?:r[èe]glement de (?:la )?consultation|consultation|march[ée]) concerne\s+(.{10,250}?)(?:\.\s|$)", RC))
     if r:
         r = (_casse(r[0])[0].upper() + _casse(r[0])[1:],) + tuple(r[1:])
     fiche['objet'] = champ(*r[:4]) if r else champ(None)
@@ -498,9 +499,9 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
                        'source': r[1], 'page': r[2], 'extrait': r[3]}
 
     if not date_rc:
-        r = corpus.chercher(r"limites? de (?:remise|r[ée]ception|d[ée]p[ôo]t)[^0-9]{0,160}?(?:(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+)?"
+        r = corpus.chercher(r"limites? de (?:remise|r[ée]ception|d[ée]p[ôo]t)(?:(?!question)[^0-9]){0,160}?(?:(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+)?"
                             r"(\d{1,2})(?:er)?\s+(janvier|f[ée]vrier|mars|avril|mai|juin|juillet|ao[uû]t|septembre|octobre|novembre|d[ée]cembre)\s+(\d{4})"
-                            r"\s*(?:à|a|,)?\s*(\d{1,2})\s*(?:h|heures|:)\s*(\d{2})?", RC, groupe=None)
+                            r"\s*(?:à|a|,|-|–|—)?\s*(\d{1,2})\s*(?:h|heures|:)\s*(\d{2})?", RC, groupe=None)
         if r:
             m = r[4]
             d0 = _date_fr(m.group(1), m.group(2), m.group(3))
@@ -510,7 +511,7 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
                            'source': r[1], 'page': r[2], 'extrait': r[3]}
 
     MOIS_RE = r'(janvier|f[ée]vrier|mars|avril|mai|juin|juillet|ao[uû]t|septembre|octobre|novembre|d[ée]cembre)'
-    DATE_RE = r'(\d{1,2})(?:er)?\s+' + MOIS_RE + r'\s+(\d{4})\s*(?:à|a|,|-)?\s*(\d{1,2})\s*(?:h|heures|:)\s*(\d{2})?'
+    DATE_RE = r'(\d{1,2})(?:er)?\s+' + MOIS_RE + r'\s+(\d{4})\s*(?:à|a|,|-|–|—)?\s*(\d{1,2})\s*(?:h|heures|:)\s*(\d{2})?'
     par_lot = []
     for d in corpus.de_type('RC'):
         for i, page in enumerate(d['pages'], 1):
@@ -636,8 +637,10 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
     # --- Clauses générales
     r = corpus.chercher(r'validit[ée] des offres est de\s*(\d+)\s*jours', PROC)
     if not r:
-        r = corpus.chercher(r"(?:validit[ée] des offres est (?:fix[ée]e? )?(?:à|de)|notifi[ée]e? dans un d[ée]lai de)\s*(?:[a-zéû -]+\()?\s*(\d{2,3})\s*\)?\s*jours", ['RC', 'CCAP', 'AE'])
-    fiche['validite_offres'] = champ(f'{r[0]} jours', *r[1:4]) if r else champ(None)
+        r = corpus.chercher(r"(?:validit[ée] des offres est (?:fix[ée]e? )?(?:à|de)|notifi[ée]e? dans un d[ée]lai de)\s*(?:[a-zéû -]+\()?\s*(\d{1,3}\s*\)?\s*(?:jours|mois))", ['RC', 'CCAP', 'AE'])
+        if r:
+            r = (re.sub(r'\s*\)\s*', ' ', r[0]),) + tuple(r[1:])
+    fiche['validite_offres'] = champ(r[0] if r and not r[0].isdigit() else (f'{r[0]} jours' if r else None), *(r[1:4] if r else ()))
     r = corpus.chercher(r"D[ée]lai\s*(?:d'ex[ée]cution)?\s*:?\s*(\d+\s*(?:mois|semaines|jours))", PROC)
     if not r:
         r = corpus.chercher(r"d[ée]lai (?:total |global )?d'ex[ée]cution[^.]{0,120}?(?:est fix[ée] [àa]|sera de|est de)\s*(\d+\s*(?:mois|semaines|jours(?: calendaires)?))", ['RC', 'CCAP', 'AE'])
@@ -648,7 +651,8 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
                            if r1 else champ(None))
     r = corpus.chercher(r'variantes?[^.]{0,80}?(ne sont pas autoris[ée]es|sont autoris[ée]es|sont interdites|non autoris[ée]es|'
                         r'sont admises|ne sont pas admises|n.est pas autoris[ée]e|est autoris[ée]e|n.est pas admise|est admise)', PROC)
-    fiche['variantes'] = (champ('Non autorisées' if re.search(r'pas|interdit|non', r[0]) else 'Autorisées', *r[1:4])
+    fiche['variantes'] = (champ('Non autorisées' if re.search(r'pas|interdit|non', r[0]) or re.search(r"aucune variante", r[3] or '', re.I)
+                                else 'Autorisées', *r[1:4])
                           if r else champ(None))
 
     r = (corpus.chercher(r"lieu d'ex[ée]cution des prestations est\s*:\s*(?:■\s*)?(.{5,140}?)\s*(?:■|Pi[èe]ces contractuelles|$)",
@@ -717,8 +721,8 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
     if not lots:
         for d in corpus.de_type('RC'):
             for i, page in enumerate(d['pages'], 1):
-                for m in re.finditer(r"\bLOT\s*n?[°o]?\s*0?(\d{1,2})\s*[–:-]\s*([A-ZÀ-Ý][^;•■]{3,110}?)\s*(?=;|•|■|\.\s|\s-\s|\s+Nature et|\bLOT\s*n?[°o]?\s*\d|$)", page, re.I):
-                    num, lib = m.group(1), m.group(2).strip(' .,')
+                for m in re.finditer(r"\bLOT\s*n?[°o]?\s*0?(\d{1,2})\s*(?:[–:-]\s*)?([A-ZÀ-Ý][^;•■]{3,220}?)\s*(?=;|•|■|\.\s|\s+Nature et|\s+\d{4}-[A-Z]{1,4}-\d{1,3}\s*[–-]|\bLOT\s*n?[°o]?\s*\d|$)", page, re.I):
+                    num, lib = m.group(1), re.sub(r'\s+\d+(?:\.\d+)+$', '', m.group(2).strip(' .,-–')).strip(' .,-–')
                     if not any(l['numero'] == num for l in lots):
                         lots.append({'numero': num, 'parent': None, 'intitule': _casse(lib)})
                 if len(lots) >= 2:
@@ -791,6 +795,27 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
     if not criteres:
         for d in corpus.de_type('RC'):
             for i, page in enumerate(d['pages'], 1):
+                k = re.search(r'pond[ée]ration', page, re.I)
+                if not k:
+                    continue
+                suite = d['pages'][i] if i < len(d['pages']) else ''   # un tableau de critères peut déborder sur la page suivante
+                zone = (page[k.end():] + ' ' + suite)[:5000]
+                items = list(re.finditer(r'(?:^|\s)(\d)\s+([A-ZÉÈÀ][^%]{3,500}?)\s(\d{1,3})\s*%', zone))
+                arbre = []
+                for m in items:
+                    if int(m.group(1)) != len(arbre) + 1:
+                        continue
+                    lib = re.split(r"\s(?:Le candidat|Incluant|Il |Elle |Cette |Ce crit|Les offres|Seront)", m.group(2))[0].strip(' .:-–')
+                    arbre.append({'code': m.group(1), 'libelle': lib[:120], 'poids': int(m.group(3)), 'unite': '%',
+                                  'sous_criteres': [], 'source': d['relpath'], 'page': i})
+                if len(arbre) >= 2 and sum(x['poids'] for x in arbre) == 100:
+                    criteres = arbre
+                    break
+            if criteres:
+                break
+    if not criteres:
+        for d in corpus.de_type('RC'):
+            for i, page in enumerate(d['pages'], 1):
                 parents = list(re.finditer(r"(\d)\s*/\s*([^:/]{3,90}?)\s*:\s*crit[èe]re not[ée] sur\s*(\d{1,3})\s*points", page, re.I))
                 if not parents:
                     continue
@@ -820,7 +845,7 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
         alertes.append({'categorie': 'Administratif', 'priorite': 'haute', 'titre': 'Cadre de réponse obligatoire',
                         'detail': r[0], 'source': r[1], 'page': r[2]})
 
-    r = corpus.chercher(r"m[ée]moire technique[^.]{0,120}?(?:maximum de|n'exc[ée]dera pas|ne (?:devra|doit) pas d[ée]passer|limit[ée] [àa])\s*(\d{1,3})\s*pages", ['RC', 'CRT'])
+    r = corpus.chercher(r"m[ée]moire technique[^.]{0,120}?(?:maximum de|n'exc[ée]dera pas|ne (?:devra|doit) pas d[ée]passer|limit[ée] [àa])\s*(\d{1,3})\s*\*?\s*pages", ['RC', 'CRT'])
     fiche['memoire_pages'] = champ(f'{r[0]} pages maximum', *r[1:4]) if r else champ(None)
     if r:
         alertes.append({'categorie': 'Mémoire technique', 'priorite': 'moyenne', 'titre': f'Mémoire limité à {r[0]} pages',
