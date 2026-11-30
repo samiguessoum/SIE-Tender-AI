@@ -106,9 +106,9 @@ def detecter_lot(chemin: str) -> str | None:
         m = re.search(r'macro[ -]*lot[ -]*(\d+(?:\.\d+)?)', cible)
         if m:
             return 'ML' + m.group(1)
-        m = re.search(r'(?<![a-z])lot[ -]*(\d+(?:\.\d+)?)', cible)
+        m = re.search(r'(?<![a-z])lot[ -]*(?:n[°o]?\s*)?(\d+(?:\.\d+)?)', cible)
         if m:
-            return m.group(1)
+            return m.group(1).lstrip('0') or '0'   # « LOT 03 » et « Lot 3 » désignent le même lot
         m = re.search(r'(?<![a-z0-9])ml[ -]?(\d+)(?![0-9])', cible)
         if m:
             return 'ML' + m.group(1)
@@ -584,8 +584,12 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
 
     # --- Clauses générales
     r = corpus.chercher(r'validit[ée] des offres est de\s*(\d+)\s*jours', PROC)
+    if not r:
+        r = corpus.chercher(r"(?:validit[ée] des offres est (?:fix[ée]e? )?(?:à|de)|notifi[ée]e? dans un d[ée]lai de)\s*(?:[a-zéû -]+\()?\s*(\d{2,3})\s*\)?\s*jours", ['RC', 'CCAP', 'AE'])
     fiche['validite_offres'] = champ(f'{r[0]} jours', *r[1:4]) if r else champ(None)
     r = corpus.chercher(r"D[ée]lai\s*(?:d'ex[ée]cution)?\s*:?\s*(\d+\s*(?:mois|semaines|jours))", PROC)
+    if not r:
+        r = corpus.chercher(r"d[ée]lai (?:total |global )?d'ex[ée]cution[^.]{0,120}?(?:est fix[ée] [àa]|sera de|est de)\s*(\d+\s*(?:mois|semaines|jours(?: calendaires)?))", ['RC', 'CCAP', 'AE'])
     fiche['delai_execution'] = champ(*r[:4]) if r else champ(None)
     r1 = corpus.chercher(r'(prix (?:globaux et )?forfaitaires?|prix unitaires|prix mixtes)', PROC)
     r2 = corpus.chercher(r'\b(r[ée]visables?|actualisables?|fermes? et d[ée]finitifs?)\b', RC)

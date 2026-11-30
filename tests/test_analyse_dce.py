@@ -231,3 +231,16 @@ def test_classement_annexes_et_plans():
     assert A.classer('DCE/TF057 - Annexe CCAP - PIC.pdf') == 'PLAN'
     assert A.classer('DCE/I23110_DCE_Depot_TNI-RDC-A.pdf') == 'PLAN'
     assert A.classer('DCE/TF057 - CCAP.pdf') == 'CCAP'
+
+
+def test_ae_validite_et_delai(tmp_path):
+    d = tmp_path / 'DCE'
+    d.mkdir()
+    (d / 'XX - RC.txt').write_text('REGLEMENT DE CONSULTATION', encoding='utf-8')
+    (d / 'XX - AE - LOT 1.txt').write_text(
+        "L'offre ne nous lie que si son acceptation nous est notifiée dans un délai de cent quatre-vingt (180) jours "
+        "à compter de la date limite. ARTICLE 5 - DÉLAIS Le délai total d’exécution de l’ensemble des travaux "
+        "(période de préparation comprise) est fixé à 5 mois. Il commence à courir.", encoding='utf-8')
+    f = A.analyser(_documents_depuis_dossier(d), cache_dir=tmp_path / 'cache')['fiche']
+    assert f['validite_offres']['valeur'] == '180 jours'
+    assert f['delai_execution']['valeur'] == '5 mois'

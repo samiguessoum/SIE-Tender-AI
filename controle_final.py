@@ -36,7 +36,7 @@ MOTIFS = {
     'Certificats de qualité': r'\biso\b|certificats? (de )?qualite|qualifelec|qualibat|certificats? de capacite',
     'Attestation de visite signée': r'attestation de visite|\bvisite\b',
     'Cadre de réponse technique': r'cadre de reponse|\bcrt\b',
-    'DPGF': r'\bdpgf\b|decomposition du prix|\bbpu\b|\bdqe\b',
+    'DPGF': r'\bc?dpgf\b|decomposition du prix|\bbpu\b|\bdqe\b',
     "Acte d'engagement": r'\bae\b|acte d engagement',
     "Planning d'exécution détaillé": r'planning',
     'Mémoire technique': r'memoire|cadre de reponse',
@@ -170,7 +170,8 @@ def controler(*, analyse: dict | None, deposes: list[dict], alertes: list[dict],
     #    (origine « depose »), sinon la saisie faite dans l'outil (origine « outil »).
     if lots_retenus:
         for lot in lots_retenus:
-            fichiers = [x for x in dpgf if x.get('lot') == lot]
+            # DPGF propre au lot, sinon DPGF commune à tous les lots (« TCE », sans numéro de lot)
+            fichiers = [x for x in dpgf if x.get('lot') == lot] or [x for x in dpgf if not x.get('lot')]
             depose = next((x for x in fichiers if x.get('origine') == 'depose'), None)
             outil = next((x for x in fichiers if x.get('origine', 'outil') == 'outil'), None)
             choix = depose if depose and (not outil or not outil['controles']['pret']) else outil
