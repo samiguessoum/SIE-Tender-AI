@@ -40,6 +40,12 @@ MOTIFS = {
     "Acte d'engagement": r'\bae\b|acte d engagement',
     "Planning d'exécution détaillé": r'planning',
     'Mémoire technique': r'memoire|cadre de reponse',
+    "Attestations d'assurance": r'assurance',
+    'Références de travaux similaires': r'references?',
+    'Moyens humains et techniques': r'moyens|effectifs?|organigramme|formations?',
+    'Qualifications professionnelles (Qualibat, Qualifelec…)': r'qualif|qualibat|qualifelec|certificats? de capacite',
+    'Extrait Kbis': r'kbis|k bis|siren|siret',
+    "Relevé d'identité bancaire": r'\brib\b|\biban\b|releve d identite bancaire',
 }
 
 # Pièces demandées à l'attributaire (non exigées au dépôt, mais souvent jointes ; utiles à anticiper)

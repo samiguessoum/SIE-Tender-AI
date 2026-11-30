@@ -189,11 +189,13 @@ function pfDce(){
  const ordre=Object.entries(groupes).sort((a,b)=>b[1].length-a[1].length);
  const total=fichiers.reduce((s,f)=>s+f.size,0);
  const liste=ordre.map(([g,arr])=>`<details class="pf-section"><summary>${esc(g)} <span class="badge gray">${arr.length}</span></summary><div class="pf-files">${arr.map(({f,t})=>pfLigneFichier(f,id,{lot:t&&t.lot,lu:t&&t.lu})).join('')}</div></details>`).join('');
- return pfTete('Pièces du DCE','Importez le dossier de consultation tel que reçu (dossier complet, sous-dossiers compris). Les fichiers restent sur le serveur SIE.',fichiers.length?`<button class="btn primary" onclick="go('analyse')">Analyser le DCE →</button>`:'')
+ const zipEnCours=typeof pfOccupe!=='undefined'&&pfOccupe.zip?`<div class="callout pf-busy"><span class="pf-spin"></span> ${esc(pfOccupe.zip)}</div>`:'';
+ const zipsRestants=fichiers.filter(f=>/\.zip$/i.test(f.relpath)).length;
+ return zipEnCours+(zipsRestants&&!zipEnCours?`<div class="callout">${zipsRestants} archive(s) ZIP à ouvrir. <button class="btn sm primary" onclick="pfExtraireZips(['dce'])">Extraire les archives</button></div>`:'')+pfTete('Pièces du DCE','Importez le dossier de consultation tel que reçu (dossier complet, sous-dossiers compris). Les fichiers restent sur le serveur SIE.',fichiers.length?`<button class="btn primary" onclick="go('analyse')">Analyser le DCE →</button>`:'')
  +`<section class="card"><div class="card-head"><div><h3>Importer</h3><small>Formats lus par l’analyse : PDF, Word, Excel. Les plans et archives sont conservés sans être lus.</small></div></div><div class="card-body">
   <div class="pf-inline"><label class="btn primary" style="cursor:pointer">⇧ Choisir un dossier complet<input type="file" webkitdirectory multiple style="display:none" onchange="dceChoose(this.files)"></label><label class="btn" style="cursor:pointer">⇧ Choisir des fichiers<input type="file" multiple style="display:none" onchange="dceChoose(this.files)"></label></div>
   ${pend.length?`<div class="callout" style="margin-top:12px"><b>${pend.length} fichier(s) sélectionné(s)</b> · ${sieNiceSize(pend.reduce((s,f)=>s+f.size,0))}<div class="two-btns" style="margin-top:8px"><button class="btn primary" ${state.dceBusy?'disabled':''} onclick="dceConfirm()">${state.dceBusy?'Import en cours…':'Importer sur le serveur'}</button><button class="btn" onclick="state.dcePending=[];siePendingFiles=[];render()">Annuler</button></div></div>`:''}
- </div></section>
+ </div></section>${typeof pfImportServeurCarte==='function'?pfImportServeurCarte('dce'):''}
  <section class="card sectiongap"><div class="card-head"><div><h3>DCE de la consultation</h3><small>${fichiers.length} fichier(s) · ${sieNiceSize(total)}${an?' · classés par type de pièce':' · lancez l’analyse pour classer les pièces'}</small></div></div><div class="card-body">${liste||'<p class="small">Aucune pièce importée.</p>'}</div></section>`;
 }
 
@@ -315,7 +317,7 @@ function pfDossier(){
   <div class="card-body"><div class="pf-inline" style="margin-bottom:10px"><label>Type <select id="pf-cat" class="field">${groupes.map(([k,l])=>`<option value="${k}">${l}</option>`).join('')}</select></label>
   <label class="btn primary sm" style="cursor:pointer">⇧ Ajouter des fichiers<input type="file" multiple style="display:none" onchange="pfDeposer(this)"></label>
   <label class="btn sm" style="cursor:pointer">⇧ Ajouter un dossier<input type="file" webkitdirectory multiple style="display:none" onchange="pfDeposer(this)"></label></div><div id="pf-depot-statut" class="small"></div>${listes||'<p class="small">Aucune pièce de réponse importée.</p>'}</div></section>`
- +sieControleSection()
+ +(typeof pfImportServeurCarte==='function'?pfImportServeurCarte('reponse'):'')+sieControleSection()
  +`<section class="card sectiongap"><div class="card-head"><div><h3>Validations avant dépôt</h3><small>Engagement des responsables SIE, joint à l’export.</small></div></div><div class="card-body">${[['tech','Contenu technique et mémoire validés'],['finance','Chiffrage et DPGF validés'],['admin','Pièces administratives et signatures validées']].map(([k,l])=>`<label class="pf-check"><input type="checkbox" class="check" ${v[k]?'checked':''} onchange="state.validations['${k}']=this.checked;sieQueueSave();render()"> ${l}</label>`).join('')}
  <p class="small" style="margin-top:10px">Le dépôt sur la plateforme de l’acheteur reste une action humaine. L’export ZIP contient les pièces, la DPGF de travail, la fiche, le rapport de contrôle et les dérogations.</p></div></section>`;
 }

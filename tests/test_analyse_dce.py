@@ -169,3 +169,65 @@ def test_visite_sans_formulaire_d_attestation_dans_le_dce(tmp_path):
     f.write_text("Consultation n° X-1. Les candidats doivent obligatoirement effectuer une visite. Joindre l'attestation de visite.", 'utf-8')
     res = A.analyser([{'id': '1', 'relpath': 'DCE/X-1 RC.txt', 'filename': 'X-1 RC.txt', 'storepath': str(f), 'size': 10, 'sha256': None}])
     assert res['fiche']['visite']['valeur'] == 'oui' and res['fiche']['visite']['attestation'] is True
+
+
+RC_STYLE_MINISTERE = """Ministère de l'Intérieur
+- - - - - -
+Travaux de rénovation de la salle des fêtes
+REGLEMENT DE CONSULTATION (RC)
+Date et heure limites de remise des candidatures et des offres :
+Vendredi 8 novembre 2024 à 12h00
+SOMMAIRE
+ARTICLE 1 OBJET ............................................. 3
+Article 1 OBJET DE LA CONSULTATION
+La présente consultation a pour objet la rénovation de la salle des fêtes communale.
+LOT 01 – TRAVAUX D'AMENAGEMENT ;
+LOT 02 – PLOMBERIE ;
+LOT 03 – COURANTS FORTS et COURANTS FAIBLES ;
+Maîtrise d'œuvre
+Le type de la mission confiée au maître d'œuvre est la mission de base, dont le titulaire est :
+ACME INGENIERIE
+12, rue des Lilas 75000 Paris
+Le mémoire technique aura un maximum de 25 pages (hors annexes utiles).
+Un extrait K Bis de moins de 3 mois ; un relevé d'identité bancaire.
+Article 5 JUGEMENT DES CANDIDATURES ET DES OFFRES
+L'offre économiquement la plus avantageuse appréciée en fonction des critères énoncés ci-dessous :
+- Valeur technique de l'offre (60%) appréciée au regard :
+o Du mémoire technique, ventilé comme suit :
+Organisation et tenue de chantier : 40%
+Moyens techniques, matériels, matériaux et produits proposés : 20%.
+- Le prix des prestations (40%).
+La référence de la consultation est TRAVX24;
+Pour obtenir tous les renseignements complémentaires qui leur seraient nécessaires, les concurrents devront
+contacter le maître d'ouvrage au plus tard 6 jours avant la date limite de remise des offres.
+"""
+
+
+def test_rc_autres_formulations(tmp_path):
+    # Formulations d'un autre acheteur que Polytechnique : mois en lettres, « dont le titulaire est »,
+    # lots « LOT 01 – … », critères en pourcentages avec sous-critères, limite de pages du mémoire.
+    d = tmp_path / 'DCE'
+    d.mkdir()
+    (d / 'XX - RC.txt').write_text(RC_STYLE_MINISTERE, encoding='utf-8')
+    res = A.analyser(_documents_depuis_dossier(d), cache_dir=tmp_path / 'cache')
+    f = res['fiche']
+    assert f['date_limite']['iso'] == '2024-11-08T12:00'
+    assert f['date_limite_questions']['valeur'].startswith('02/11/2024')
+    assert f['objet']['valeur'].startswith('La rénovation de la salle des fêtes')
+    assert f['acheteur']['valeur'] == "Ministère de l'Intérieur"
+    assert f['reference']['valeur'] == 'TRAVX24'
+    assert f['moe']['valeur'] == 'ACME INGENIERIE'
+    assert [l['intitule'] for l in f['lots']['valeur']] == ["Travaux d'amenagement", 'Plomberie', 'Courants forts et courants faibles']
+    c = f['criteres']['valeur']
+    assert [(x['libelle'], x['poids']) for x in c] == [("Valeur technique de l'offre", 60), ('Le prix des prestations', 40)]
+    assert [s['poids'] for s in c[0]['sous_criteres']] == [40, 20]
+    assert f['memoire_pages']['valeur'] == '25 pages maximum'
+    pieces = [p['piece'] for p in f['pieces_exigees']['valeur']]
+    assert 'Extrait Kbis' in pieces and "Relevé d'identité bancaire" in pieces
+
+
+def test_classement_annexes_et_plans():
+    assert A.classer('DCE/TF057 - Annexe CCAP - RAT.pdf') == 'DIAGNOSTIC'
+    assert A.classer('DCE/TF057 - Annexe CCAP - PIC.pdf') == 'PLAN'
+    assert A.classer('DCE/I23110_DCE_Depot_TNI-RDC-A.pdf') == 'PLAN'
+    assert A.classer('DCE/TF057 - CCAP.pdf') == 'CCAP'

@@ -101,6 +101,7 @@ function pfCreer(){
 }
 
 // ---------------------------------------------------------------------------------------------- analyse du DCE
+if(!SIE_CHAMPS.some(([k])=>k==='memoire_pages'))SIE_CHAMPS.push(['memoire_pages','Limite du mémoire technique']);
 let pfAnaOnglet='synthese',pfAlerteFiltre='ouvertes';
 async function pfAnalyser(){
  if(pfOccupe.analyse)return;pfOccupe.analyse=true;render();
@@ -335,6 +336,38 @@ function pfParametresV2(){
 // ---------------------------------------------------------------------------------------------- contrôle : libellés
 const pfControleSectionOrig=sieControleSection;
 sieControleSection=function(){return pfControleSectionOrig().replace('importées dans « Documents »','du dossier de réponse').replace('class="card sectiongap"','class="card pf-card"')};
+
+// ---------------------------------------------------------------------------------------------- archives ZIP et import serveur
+async function pfExtraireZips(categories){
+ const id=sieCurrentId();await sieFetchFiles(id);
+ const zips=sieFiles().filter(f=>categories.includes(f.category)&&/\.zip$/i.test(f.relpath));
+ if(!zips.length)return;
+ pfOccupe.zip=`Ouverture de ${zips.length} archive(s) ZIP…`;render();
+ let n=0,err=[];
+ for(const z of zips){try{const b=await sieJson('/api/files/'+encodeURIComponent(id)+'/'+z.id+'/extraire',{method:'POST'});n+=b.fichiers;err.push(...b.erreurs)}catch(e){err.push(z.relpath+' : '+e.message)}}
+ pfOccupe.zip='';await sieFetchFiles(id);delete pfResume[id];render();
+ toast(n+' fichier(s) extrait(s) des archives.');if(err.length)alert('Points à vérifier pendant l’extraction :\n'+err.slice(0,15).join('\n'));
+}
+const pfDceConfirmOrig=dceConfirm;
+dceConfirm=async function(){await pfDceConfirmOrig();await pfExtraireZips(['dce'])};
+const pfDeposerOrig=pfDeposer;
+pfDeposer=async function(input){await pfDeposerOrig(input);await pfExtraireZips(['reponse','memoire','autre'])};
+let pfImportServeur=null;
+async function pfChargerImportServeur(){try{pfImportServeur=await sieJson('/api/import-serveur')}catch(e){pfImportServeur={elements:[],erreur:e.message}}render()}
+async function pfImporterServeur(nom,category){
+ const id=sieCurrentId();if(!confirm(`Importer « ${nom} » dans ${id} (${category==='dce'?'DCE':'dossier de réponse'}) ? Les archives ZIP seront dépliées.`))return;
+ pfOccupe.zip=`Import de « ${nom} » depuis le serveur…`;render();
+ try{const b=await sieJson('/api/files/'+encodeURIComponent(id)+'/import-serveur',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chemin:nom,category})});
+  toast(b.fichiers+' fichier(s) importé(s).');if(b.erreurs.length)alert('Points à vérifier :\n'+b.erreurs.slice(0,15).join('\n'))}
+ catch(e){alert('Import impossible : '+e.message)}
+ pfOccupe.zip='';await sieFetchFiles(id);delete pfResume[id];if(sieAnalyses[id]&&category==='dce')sieAnalyses[id].perimee=true;render();
+}
+function pfImportServeurCarte(category){
+ if(pfImportServeur===null){pfChargerImportServeur();return ''}
+ const el=pfImportServeur.elements||[];if(!el.length)return '';
+ return pfCarte('Importer depuis le serveur',`Dossiers et archives déposés dans le dossier d’import du serveur (${esc(pfImportServeur.dossier||'')}). Pratique pour les DCE volumineux.`,`<button class="btn sm ghost" title="Actualiser" onclick="pfImportServeur=null;render()">↻</button>`,
+  `<div class="pf-files">${el.map(e=>`<div class="pf-filerow"><span class="pf-ext ${e.type==='dossier'?'':'zip'}">${e.type==='dossier'?'DOS':pfIcone(e.nom)}</span><div class="pf-filename"><b>${esc(e.nom)}</b><small>${e.fichiers} fichier(s) · ${sieNiceSize(e.octets)}</small></div><button class="btn sm primary" ${pfOccupe.zip?'disabled':''} onclick="pfImporterServeur(${pfJs(e.nom)},'${category}')">Importer</button></div>`).join('')}</div>`);
+}
 
 // ---------------------------------------------------------------------------------------------- confort : le champ actif garde le focus après un rafraîchissement
 const pfRenderSansFocus=render;

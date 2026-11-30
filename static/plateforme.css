@@ -170,3 +170,4 @@ textarea.field{resize:vertical;line-height:1.5}
 .pf-section .pf-files{border-top:1px solid var(--line)}
 @media (max-width:710px){.side{height:auto!important;min-height:0!important;position:static!important;overflow:visible!important}.pf-bar{position:static}.nav .pf-navcase{display:none}.pf-kpis{grid-template-columns:1fr 1fr}.pf-head h1{font-size:21px}}
 a.btn{text-decoration:none}
+.pf-busy{display:flex;gap:10px;align-items:center;margin-bottom:14px}

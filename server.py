@@ -329,6 +329,137 @@ def files_delete(consultation: str, doc_id: str):
     return {'ok':True}
 
 
+
+# ---------------------------------------------------------------------------------------------- archives ZIP
+# Les DCE arrivent souvent en ZIP, parfois imbriqués (un ZIP par lot dans le ZIP du DCE). On les déplie côté serveur.
+FICHIERS_IGNORES = re.compile(r'(^|/)(__MACOSX|\.DS_Store|Thumbs\.db|desktop\.ini|~\$[^/]*)(/|$)', re.I)
+ZIP_MAX_FICHIERS = 10000
+ZIP_MAX_OCTETS = 6 * 1024 ** 3
+IMPORT_SERVEUR = DATA / 'import'
+
+
+def _nom_zip(info: zipfile.ZipInfo) -> str:
+    # Sans le drapeau UTF-8, Python décode en CP437 : les noms Windows (CP850) ou UTF-8 deviennent illisibles.
+    if info.flag_bits & 0x800:
+        return info.filename
+    brut = info.filename.encode('cp437', errors='replace')
+    for codage in ('utf-8', 'cp850', 'cp1252'):
+        try:
+            return brut.decode(codage)
+        except UnicodeDecodeError:
+            continue
+    return info.filename
+
+
+def extraire_zip(consultation: str, category: str, archive: Path, prefixe: str, profondeur: int = 0, bilan: dict | None = None) -> dict:
+    bilan = bilan if bilan is not None else {'fichiers': 0, 'octets': 0, 'ignores': 0, 'erreurs': []}
+    try:
+        z = zipfile.ZipFile(archive)
+    except zipfile.BadZipFile:
+        bilan['erreurs'].append(f'{prefixe}.zip : archive illisible')
+        return bilan
+    with z:
+        for info in z.infolist():
+            if info.is_dir():
+                continue
+            nom = _nom_zip(info)
+            if FICHIERS_IGNORES.search(nom):
+                bilan['ignores'] += 1
+                continue
+            if info.flag_bits & 0x1:
+                bilan['erreurs'].append(f'{nom} : fichier protégé par mot de passe')
+                continue
+            if bilan['fichiers'] >= ZIP_MAX_FICHIERS or bilan['octets'] + info.file_size > ZIP_MAX_OCTETS:
+                bilan['erreurs'].append('Archive trop volumineuse : extraction arrêtée')
+                return bilan
+            relatif = safe_relpath(f'{prefixe}/{nom}')
+            with tempfile.NamedTemporaryFile(dir=TEMP, delete=False) as tmp:
+                temp = Path(tmp.name)
+            try:
+                with z.open(info) as src, temp.open('wb') as dst:
+                    shutil.copyfileobj(src, dst, 1024 * 1024)
+                if relatif.lower().endswith('.zip') and profondeur < 3:
+                    extraire_zip(consultation, category, temp, relatif[:-4], profondeur + 1, bilan)
+                else:
+                    record_document(consultation, category, relatif, temp)
+                    bilan['fichiers'] += 1
+                    bilan['octets'] += info.file_size
+            except Exception as exc:  # une pièce abîmée ne doit pas bloquer le reste du DCE
+                bilan['erreurs'].append(f'{nom} : {exc}')
+            finally:
+                temp.unlink(missing_ok=True)
+    return bilan
+
+
+@app.post('/api/files/{consultation}/{doc_id}/extraire')
+async def files_extraire(consultation: str, doc_id: str):
+    row = get_doc(consultation, doc_id)
+    if not row['relpath'].lower().endswith('.zip'):
+        raise HTTPException(400, 'Ce fichier n’est pas une archive ZIP')
+    prefixe = row['relpath'][:-4]
+    bilan = await asyncio.to_thread(extraire_zip, consultation, row['category'], Path(row['storepath']), prefixe)
+    if bilan['fichiers']:
+        with LOCK, db() as cx:
+            cx.execute('DELETE FROM documents WHERE consultation=? AND id=?', (consultation, doc_id))
+        Path(row['storepath']).unlink(missing_ok=True)
+    journaliser(consultation, 'extraction_zip', {'archive': row['relpath'], 'fichiers': bilan['fichiers'], 'erreurs': len(bilan['erreurs'])})
+    return bilan
+
+
+def _chemin_import(chemin: str) -> Path:
+    base = IMPORT_SERVEUR.resolve()
+    cible = (base / safe_relpath(chemin)).resolve()
+    if base not in cible.parents and cible != base:
+        raise HTTPException(400, 'Chemin hors du dossier d’import')
+    if not cible.exists():
+        raise HTTPException(404, 'Élément introuvable dans le dossier d’import')
+    return cible
+
+
+@app.get('/api/import-serveur')
+def import_serveur_liste():
+    IMPORT_SERVEUR.mkdir(parents=True, exist_ok=True)
+    out = []
+    for p in sorted(IMPORT_SERVEUR.iterdir(), key=lambda x: x.name.lower()):
+        if FICHIERS_IGNORES.search(p.name) or p.name.startswith('.'):
+            continue
+        if p.is_dir():
+            fichiers = [f for f in p.rglob('*') if f.is_file() and not FICHIERS_IGNORES.search(str(f))]
+            out.append({'nom': p.name, 'type': 'dossier', 'fichiers': len(fichiers), 'octets': sum(f.stat().st_size for f in fichiers)})
+        else:
+            out.append({'nom': p.name, 'type': 'fichier', 'fichiers': 1, 'octets': p.stat().st_size})
+    return {'dossier': str(IMPORT_SERVEUR), 'elements': out}
+
+
+@app.post('/api/files/{consultation}/import-serveur')
+async def import_serveur(consultation: str, request: Request):
+    safe_id(consultation)
+    corps = await request.json()
+    category = safe_category(corps.get('category', 'dce'))
+    cible = _chemin_import(str(corps.get('chemin', '')))
+
+    def travail():
+        bilan = {'fichiers': 0, 'octets': 0, 'ignores': 0, 'erreurs': []}
+        racine = cible.parent
+        fichiers = [cible] if cible.is_file() else sorted(f for f in cible.rglob('*') if f.is_file())
+        for f in fichiers:
+            rel = f.relative_to(racine).as_posix()
+            if FICHIERS_IGNORES.search(rel):
+                bilan['ignores'] += 1
+                continue
+            if rel.lower().endswith('.zip'):
+                extraire_zip(consultation, category, f, safe_relpath(rel[:-4]), 0, bilan)
+            else:
+                record_document(consultation, category, safe_relpath(rel), f)
+                bilan['fichiers'] += 1
+                bilan['octets'] += f.stat().st_size
+        return bilan
+
+    bilan = await asyncio.to_thread(travail)
+    journaliser(consultation, 'import_serveur', {'chemin': cible.name, 'categorie': category, 'fichiers': bilan['fichiers']})
+    return bilan
+
+
 @app.post('/api/pdf/info')
 async def pdf_info(file: UploadFile=File(...)):
     if not (file.filename or '').lower().endswith('.pdf'):

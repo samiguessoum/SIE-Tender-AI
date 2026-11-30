@@ -219,3 +219,41 @@ def test_etat_protege_contre_la_perte_d_une_consultation(client):
     assert 'AO42' in versions[0]['consultations']
     assert client.post(f"/api/state/historique/{versions[0]['id']}/restaurer").status_code == 200
     assert client.get('/api/state').json()['data']['state']['newCases'][0]['id'] == 'AO42'
+
+
+class _InfoWindows(zipfile.ZipInfo):
+    # Archive sans le drapeau UTF-8 (fréquent avec les outils Windows/macOS) : noms en UTF-8 « bruts ».
+    def _encodeFilenameFlags(self):
+        return self.filename.encode('utf-8'), self.flag_bits & ~0x800
+
+
+def _zip(fichiers, utf8=True):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as z:
+        for nom, contenu in fichiers.items():
+            info = zipfile.ZipInfo(nom) if utf8 else _InfoWindows(nom)
+            z.writestr(info, contenu)
+    return buf.getvalue()
+
+
+def test_extraction_zip_imbriquee(client):
+    lot = _zip({'CCTP lot 1.txt': 'cctp', 'Thumbs.db': 'x'})
+    dce = _zip({'DCE/RC é.txt': 'reglement', 'DCE/LOT-1.zip': lot, '__MACOSX/._RC': 'x'}, utf8=False)
+    r = client.post('/api/files/AO77/upload', files={'file': ('2. DCE.zip', dce, 'application/zip')}, data={'category': 'dce', 'relpath': '2. DCE.zip'})
+    doc = r.json()['file']['id']
+    bilan = client.post(f'/api/files/AO77/{doc}/extraire').json()
+    assert bilan['fichiers'] == 2 and not bilan['erreurs']
+    chemins = sorted(f['relpath'] for f in client.get('/api/files/AO77').json()['files'])
+    assert chemins == ['2. DCE/DCE/LOT-1/CCTP lot 1.txt', '2. DCE/DCE/RC é.txt']   # accents relus, zip parent retiré
+
+
+def test_import_depuis_le_dossier_serveur(client):
+    import server
+    dossier = server.IMPORT_SERVEUR / 'PALAIS'
+    dossier.mkdir(parents=True, exist_ok=True)
+    (dossier / 'RC.txt').write_text('reglement')
+    (dossier / 'pieces.zip').write_bytes(_zip({'CCAP.txt': 'ccap'}))
+    assert any(e['nom'] == 'PALAIS' for e in client.get('/api/import-serveur').json()['elements'])
+    bilan = client.post('/api/files/AO78/import-serveur', json={'chemin': 'PALAIS', 'category': 'dce'}).json()
+    assert bilan['fichiers'] == 2
+    assert client.post('/api/files/AO78/import-serveur', json={'chemin': '../sie.db'}).status_code == 400
