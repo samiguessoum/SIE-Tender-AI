@@ -43,12 +43,36 @@ LOCK = threading.RLock()
 app = FastAPI(title='SIE Tender Intelligence (prototype local)', version='1.0')
 
 
+class _Connexion(sqlite3.Connection):
+    """« with db() as cx » valide la transaction PUIS ferme la connexion (sinon chaque import garde des
+    descripteurs ouverts et un gros DCE épuise la limite du système : « Too many open files »)."""
+    def __exit__(self, *exc):
+        try:
+            return super().__exit__(*exc)
+        finally:
+            self.close()
+
+
 def db():
-    cx = sqlite3.connect(DB, check_same_thread=False)
+    cx = sqlite3.connect(DB, check_same_thread=False, factory=_Connexion)
     cx.row_factory = sqlite3.Row
     cx.execute('PRAGMA journal_mode=WAL')
     cx.execute('PRAGMA busy_timeout=4000')
     return cx
+
+
+def _relever_limite_fichiers():
+    try:
+        import resource
+        souple, dure = resource.getrlimit(resource.RLIMIT_NOFILE)
+        cible = 4096 if dure == resource.RLIM_INFINITY else min(4096, dure)
+        if souple < cible:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (cible, dure))
+    except Exception:
+        pass
+
+
+_relever_limite_fichiers()
 
 
 def setup():
@@ -441,7 +465,13 @@ async def import_serveur(consultation: str, request: Request):
     def travail():
         bilan = {'fichiers': 0, 'octets': 0, 'ignores': 0, 'erreurs': []}
         racine = cible.parent
-        fichiers = [cible] if cible.is_file() else sorted(f for f in cible.rglob('*') if f.is_file())
+        if cible.is_file():
+            fichiers = [cible]
+        else:
+            fichiers = []
+            for dossier, _, noms in os.walk(cible, onerror=lambda e: bilan['erreurs'].append(f'{e.filename} : {e.strerror}')):
+                fichiers += [Path(dossier) / n for n in noms]
+            fichiers.sort()
         for f in fichiers:
             rel = f.relative_to(racine).as_posix()
             if FICHIERS_IGNORES.search(rel):
