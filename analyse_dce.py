@@ -56,6 +56,8 @@ def champ(valeur, source=None, page=None, extrait=None, **extra):
 def _casse(t: str) -> str:
     """« COURANTS FORTS et COURANTS FAIBLES » → « Courants forts et courants faibles » (texte majoritairement en capitales)."""
     lettres = [c for c in t if c.isalpha()]
+    if re.fullmatch(r'[A-Z]{2,4}', t.strip()) and t.strip() not in ('PRIX', 'COUT', 'LOT', 'LOTS', 'DATE'):
+        return t.strip()                      # sigle (RSO, RSE, QHSE…) : on garde les capitales
     if lettres and sum(c.isupper() for c in lettres) / len(lettres) > 0.7:
         t = t.lower()
         return t[:1].upper() + t[1:]
@@ -499,7 +501,26 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
     if not r:
         r = corpus.chercher(r"(?:pouvoir adjudicateur|acheteur public|nom (?:et adresse )?de l'acheteur)\s*:\s*(.{5,120}?)\s*(?:Adresse|T[ée]l|■|•|$)", RC)
     if not r:
-        r = corpus.chercher(r"((?:Minist[èe]re|Commune|Ville|Mairie|D[ée]partement|Conseil (?:d[ée]partemental|r[ée]gional)|R[ée]gion|"
+        # Registre de la plateforme : « Entité d'Achat : OSS / ACOSS / ACOSS ETABLISSEMENT PUBLIC - AGENCE CENTRALE … »
+        r = corpus.chercher(r"Entit[ée] d'achat\s*:\s*([^\n]{3,200}?)\s*(?=Type d|Intitul|Objet|R[ée]f[ée]rence|Lieu|Date|\n|$)", ['QR', 'RC'])
+        if r:
+            v = re.sub(r'\s*[ÉE]TABLISSEMENT PUBLIC\s*', ' ', r[0].split(' / ')[-1], flags=re.I).strip()
+            m = re.match(r'([A-Z]{2,10})\s*[-–]?\s+(?:[-–]\s*)?(.{8,})$', v)
+            r = ((f'{m.group(1)} ({_casse(m.group(2).strip(" -–"))})' if m else _casse(v)),) + tuple(r[1:])
+    if not r:
+        # « La Caisse d'Assurance Vieillesse des Pharmaciens (CAVP) est propriétaire / maître d'ouvrage … »
+        r = corpus.chercher(r"\b(?:La|Le|L['’])\s*([A-ZÀ-Ý][\w'’À-ÿ\s-]{5,90}?)\s*\(([A-Z]{2,10})\)\s*,?\s*"
+                            r"(?:est (?:propri[ée]taire|le pouvoir adjudicateur|l'acheteur|(?:le |la )?ma[iî]tre d)|ma[iî]tre d'ouvrage)",
+                            ['RC', 'CCAP', 'CCTC', 'CCTP', 'AUTRE'], flags=0, groupe=None)
+        if r:
+            r = (f"{re.sub(r'\s+', ' ', r[4].group(1)).strip()} ({r[4].group(2)})",) + tuple(r[1:4])
+    if not r:
+        # Cartouche des plans : « Maîtrise d'ouvrage  CAVP (Caisse d'Assurance Vieillesse des Pharmaciens) »
+        r = corpus.chercher(r"Ma[iî]trise d'ouvrage\s*\n\s*([A-Z]{2,10})\s*\(([^)]{5,90})\)", ['RC', 'CCAP', 'CCTP', 'AUTRE', 'PLAN'], groupe=None)
+        if r:
+            r = (f"{re.sub(r'\s+', ' ', r[4].group(2)).strip()} ({r[4].group(1)})",) + tuple(r[1:4])
+    if not r:
+        r = corpus.chercher(r"((?:Minist[èe]re|Commune|Ville|Mairie|D[ée]partement(?= d[eu]s? | de l)|Conseil (?:d[ée]partemental|r[ée]gional)|R[ée]gion|"
                             r"Universit[ée]|Centre hospitalier|CHU|Communaut[ée] (?:de communes|d'agglom[ée]ration)|M[ée]tropole|"
                             r"Office public de l'habitat|[ÉE]tablissement public) (?:de la |de l'|des |du |de |d')?[A-ZÀ-Ý][\w'À-ÿ-]+"
                             r"(?: (?:de la |de l'|des |du |de |d'|et )?[A-ZÀ-Ý][\w'À-ÿ-]+){0,4})", RC, flags=0)
@@ -930,7 +951,8 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
                 alertes.append({'categorie': 'Administratif', 'priorite': 'haute', 'titre': "Chiffre d'affaires minimum exigé par lot",
                                 'detail': ' ; '.join(f"lot {l} : {re.sub(r'[  ]', ' ', v).strip()} € HT" for v, l in seuils)
                                           + ' — candidature rejetée en dessous du seuil.',
-                                'source': d['relpath'], 'page': i, 'lots': [l for _, l in seuils]})
+                                'source': d['relpath'], 'page': i, 'lots': [l for _, l in seuils],
+                                'seuils': {l: int(re.sub(r'\D', '', v)) for v, l in seuils}, 'pondere': False, 'cumul': False})
                 break
     if not any(a['titre'].startswith("Chiffre d'affaires minimum") for a in alertes):
         for d in corpus.de_type('RC'):

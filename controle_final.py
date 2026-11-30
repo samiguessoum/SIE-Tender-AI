@@ -69,7 +69,8 @@ def _lot_code(numero: str) -> str:
 
 
 def controler(*, analyse: dict | None, deposes: list[dict], alertes: list[dict], fiche: dict | None,
-              dpgf: list[dict], derogations: dict, maintenant: datetime | None = None, statut: str = '') -> dict:
+              dpgf: list[dict], derogations: dict, maintenant: datetime | None = None, statut: str = '',
+              ca_entreprise: list | None = None) -> dict:
     """deposes : [{relpath, filename, size, category, document_type}] ; dpgf : [{lot, filename, controles}] ;
     derogations : {code: {justification, auteur, created}}."""
     maintenant = maintenant or datetime.now()
@@ -157,9 +158,12 @@ def controler(*, analyse: dict | None, deposes: list[dict], alertes: list[dict],
         point('date_limite', 'Date limite de remise', 'a_verifier', MAJEUR, 'Date limite non déterminée par l’analyse : la saisir.')
 
     # 5. Alertes du registre
+    seuils_ca = any(x.get('seuils') for x in (analyse or {}).get('alertes') or [])
     for a in alertes:
         if a.get('statut') in ('Traité', 'Sans objet'):
             continue
+        if seuils_ca and a['titre'].startswith("Chiffre d'affaires minimum") and a.get('statut') != 'Bloquant':
+            continue                          # traité par le point dédié « Chiffre d'affaires minimum par lot »
         code = f"alerte:{a['id']}"
         if a.get('statut') == 'Bloquant':
             point(code, a['titre'], 'manquant', BLOQUANT, f"Alerte marquée « Bloquant » : {a.get('detail') or ''}"[:400],
@@ -203,6 +207,37 @@ def controler(*, analyse: dict | None, deposes: list[dict], alertes: list[dict],
     else:
         point('lots', 'Lots retenus', 'a_verifier', MAJEUR,
               'Aucun lot coché « retenu » dans la fiche de renseignement : impossible de contrôler les DPGF des lots chiffrés.')
+
+    # 6 bis. Capacité financière : CA de l'entreprise (Paramètres) face aux seuils par lot du RC
+    for al in (analyse or {}).get('alertes') or []:
+        seuils = al.get('seuils')
+        if not seuils:
+            continue
+        exigences = {_lot_code(l): v for l, v in seuils.items()}
+        vises = [l for l in lots_retenus if l in exigences]
+        if not vises:
+            if lots_retenus:
+                break
+            point('ca_minimum', "Chiffre d'affaires minimum par lot", 'a_verifier', MAJEUR,
+                  'Le RC fixe un CA minimum par lot (' + al.get('detail', '') + '). Cochez les lots retenus pour vérifier le seuil.')
+            break
+        exige = sum(exigences[l] for l in vises) if al.get('cumul') else max(exigences[l] for l in vises)
+        cas = [float(x) for x in (ca_entreprise or []) if isinstance(x, (int, float)) and x > 0]
+        regle = ('somme des seuils des lots ' if al.get('cumul') and len(vises) > 1 else 'seuil du lot ') + ', '.join(vises)
+        src = {'fichier': al.get('source'), 'page': al.get('page')}
+        if not cas:
+            point('ca_minimum', "Chiffre d'affaires minimum par lot", 'a_verifier', MAJEUR,
+                  f"Le RC exige {exige:,.0f} € HT ({regle}). Renseignez le chiffre d'affaires de SIE dans Paramètres "
+                  "pour que l'outil vérifie ce seuil.".replace(',', ' '), source=src)
+            break
+        ref = sum(cas) / len(cas) if al.get('pondere') else cas[0]
+        base = f"moyenne des {len(cas)} exercice(s) saisis" if al.get('pondere') else 'dernier exercice saisi'
+        ok = ref >= exige
+        detail = (f"CA de référence {ref:,.0f} € HT ({base}) {'≥' if ok else '<'} exigence {exige:,.0f} € HT ({regle})"
+                  + ('' if ok else " : candidature rejetée en dessous du seuil. Retirer un lot, se grouper ou renoncer.")
+                  + (" Le RC parle de CA pondéré : vérifier la formule de pondération exacte." if al.get('pondere') else '')).replace(',', ' ')
+        point('ca_minimum', "Chiffre d'affaires minimum par lot", 'ok' if ok else 'manquant', BLOQUANT, detail, source=src)
+        break
 
     # 7. Fichiers déposés vides ou volumineux
     for d in deposes:

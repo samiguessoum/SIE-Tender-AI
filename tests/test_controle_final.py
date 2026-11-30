@@ -103,3 +103,24 @@ def test_dossier_reellement_depose_par_sie(tmp_path):
     assert r['verdict'] == 'a_verifier' and r['compteurs']['bloquants'] == 0
     dpgf_point = next(p for p in r['points'] if p['code'] == 'dpgf:3')
     assert 'lignes Excel 129' in dpgf_point['detail']   # « Bloc de télécommande » laissé vide
+
+
+def test_chiffre_d_affaires_minimum_par_lot():
+    # Cas URSSAF : seuils pondérés et cumulés, candidature rejetée faute de capacité financière
+    an = {**ANALYSE, 'alertes': [{'titre': "Chiffre d'affaires minimum exigé par lot", 'detail': 'lot 3 : 3 500 000 € HT',
+                                  'seuils': {'3': 3_500_000, '4': 400_000}, 'pondere': True, 'cumul': True, 'source': 'RC.pdf', 'page': 9}]}
+    alerte = [{'id': 1, 'titre': "Chiffre d'affaires minimum exigé par lot", 'priorite': 'haute', 'detail': ''}]
+    deux_lots = {'lots': [{'numero': 'Lot 3', 'retenu': True}, {'numero': 'Lot 4', 'retenu': True}]}
+
+    def ca_point(fiche, ca):
+        r = C.controler(analyse=an, deposes=depose('DC1.pdf'), alertes=alerte, fiche=fiche, dpgf=DPGF_OK, derogations={},
+                        maintenant=AVANT, ca_entreprise=ca)
+        pts = [p for p in r['points'] if p['titre'].startswith("Chiffre d'affaires minimum")]
+        assert len(pts) == 1                              # pas de doublon avec l'alerte de l'analyse
+        return pts[0]
+
+    assert ca_point(FICHE, []) ['niveau'] == 'majeur'                    # CA non renseigné
+    p = ca_point(FICHE, [3_000_000, 3_200_000, 3_400_000])               # moyenne 3,2 M€ < 3,5 M€
+    assert p['niveau'] == 'bloquant' and p['statut'] == 'manquant'
+    assert ca_point(FICHE, [3_600_000, 3_600_000, 3_600_000])['statut'] == 'ok'
+    assert ca_point(deux_lots, [3_600_000, 3_600_000, 3_600_000])['statut'] == 'manquant'   # cumul 3,9 M€

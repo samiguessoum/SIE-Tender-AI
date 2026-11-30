@@ -884,7 +884,8 @@ def _controle(consultation):
     cas = next((c for c in (etat.get('baseCases') or []) + ((etat.get('state') or {}).get('newCases') or [])
                 if isinstance(c, dict) and c.get('id') == consultation), {})
     return controle_final.controler(analyse=analyse, deposes=deposes, alertes=_alertes(consultation),
-                                    fiche=_lots_fiche(consultation), dpgf=dpgf, derogations=derog, statut=cas.get('status', ''))
+                                    fiche=_lots_fiche(consultation), dpgf=dpgf, derogations=derog, statut=cas.get('status', ''),
+                                    ca_entreprise=(((etat.get('sieSettings') or {}).get('entreprise') or {}).get('ca') or []))
 
 
 @app.get('/api/controle/{consultation}')
