@@ -880,8 +880,11 @@ def _controle(consultation):
                          'controles': dpgf_acheteur.calculer(st, propres)})
     for x in dpgf:
         x['controles'] = {k: v for k, v in x['controles'].items() if k not in ('montants', 'totaux')}
+    etat = get_state() or {}
+    cas = next((c for c in (etat.get('baseCases') or []) + ((etat.get('state') or {}).get('newCases') or [])
+                if isinstance(c, dict) and c.get('id') == consultation), {})
     return controle_final.controler(analyse=analyse, deposes=deposes, alertes=_alertes(consultation),
-                                    fiche=_lots_fiche(consultation), dpgf=dpgf, derogations=derog)
+                                    fiche=_lots_fiche(consultation), dpgf=dpgf, derogations=derog, statut=cas.get('status', ''))
 
 
 @app.get('/api/controle/{consultation}')

@@ -69,7 +69,7 @@ def _lot_code(numero: str) -> str:
 
 
 def controler(*, analyse: dict | None, deposes: list[dict], alertes: list[dict], fiche: dict | None,
-              dpgf: list[dict], derogations: dict, maintenant: datetime | None = None) -> dict:
+              dpgf: list[dict], derogations: dict, maintenant: datetime | None = None, statut: str = '') -> dict:
     """deposes : [{relpath, filename, size, category, document_type}] ; dpgf : [{lot, filename, controles}] ;
     derogations : {code: {justification, auteur, created}}."""
     maintenant = maintenant or datetime.now()
@@ -142,7 +142,10 @@ def controler(*, analyse: dict | None, deposes: list[dict], alertes: list[dict],
         echeance = datetime.fromisoformat(dl['iso'])
         reste = echeance - maintenant
         heures = reste.total_seconds() / 3600
-        if heures < 0:
+        if heures < 0 and statut in ('Déposée', 'Gagnée', 'Perdue', 'Abandonnée'):
+            point('date_limite', f"Date limite : {dl['valeur']}", 'ok', INFO, f"Consultation au statut « {statut} » : échéance passée.",
+                  source={'fichier': dl.get('source'), 'page': dl.get('page')})
+        elif heures < 0:
             point('date_limite', f"Date limite : {dl['valeur']}", 'manquant', MAJEUR,
                   f"Date limite dépassée depuis {int(-heures // 24)} jour(s) : une offre remise hors délai est rejetée sans être "
                   f"examinée.", source={'fichier': dl.get('source'), 'page': dl.get('page')})
@@ -172,26 +175,31 @@ def controler(*, analyse: dict | None, deposes: list[dict], alertes: list[dict],
         for lot in lots_retenus:
             # DPGF propre au lot, sinon DPGF commune à tous les lots (« TCE », sans numéro de lot)
             fichiers = [x for x in dpgf if x.get('lot') == lot] or [x for x in dpgf if not x.get('lot')]
-            depose = next((x for x in fichiers if x.get('origine') == 'depose'), None)
+            deposes_lot = [x for x in fichiers if x.get('origine') == 'depose']
             outil = next((x for x in fichiers if x.get('origine', 'outil') == 'outil'), None)
-            choix = depose if depose and (not outil or not outil['controles']['pret']) else outil
+            # Un lot peut avoir plusieurs DPGF (un cadre par site, relamping…) : chacune est contrôlée.
+            choix = deposes_lot if deposes_lot and (not outil or not outil['controles']['pret']) else ([outil] if outil else [])
             if not choix:
                 point(f'dpgf:{lot}', f'DPGF du lot {lot}', 'a_verifier', MAJEUR, 'Aucune DPGF de l’acheteur reconnue pour ce lot.')
                 continue
-            c = choix['controles']
-            ou = f"fichier déposé « {choix.get('filename')} »" if choix is depose else 'saisie dans l’outil'
-            if c['pret']:
-                point(f'dpgf:{lot}', f'DPGF du lot {lot}', 'ok', INFO,
-                      f"{ou} : {c['postes']} postes chiffrés — total HT {c['total_general']:,.2f} €".replace(',', ' '),
-                      [choix.get('relpath')] if choix is depose else [])
-            else:
-                exemples = ', '.join(str(x) for x in (c['sans_quantite'] + c['sans_prix'])[:8])
-                incomplet = sorted(set(c['sans_quantite']) | set(c['sans_prix']))
-                grave = len(incomplet) > max(3, c['postes'] // 10)
-                point(f'dpgf:{lot}', f'DPGF du lot {lot}', 'manquant' if grave else 'a_verifier', BLOQUANT if grave else MAJEUR,
-                      f"{ou} : {len(c['sans_quantite'])} poste(s) sans quantité, {len(c['sans_prix'])} sans prix sur {c['postes']} "
-                      f"(lignes Excel {exemples}…). Vérifier : poste inclus ailleurs, sans objet, ou oubli ?",
-                      [choix.get('relpath')] if choix is depose else [])
+            for k, x in enumerate(choix):
+                c = x['controles']
+                depose = x.get('origine') == 'depose'
+                code = f'dpgf:{lot}' + (f':{k}' if len(choix) > 1 else '')
+                titre = f'DPGF du lot {lot}' + (f" — {x.get('filename')}" if len(choix) > 1 else '')
+                ou = f"fichier déposé « {x.get('filename')} »" if depose else 'saisie dans l’outil'
+                if c['pret']:
+                    point(code, titre, 'ok', INFO,
+                          f"{ou} : {c['postes']} postes chiffrés — total HT {c['total_general']:,.2f} €".replace(',', ' '),
+                          [x.get('relpath')] if depose else [])
+                else:
+                    exemples = ', '.join(str(v) for v in (c['sans_quantite'] + c['sans_prix'])[:8])
+                    incomplet = sorted(set(c['sans_quantite']) | set(c['sans_prix']))
+                    grave = len(incomplet) > max(3, c['postes'] // 10)
+                    point(code, titre, 'manquant' if grave else 'a_verifier', BLOQUANT if grave else MAJEUR,
+                          f"{ou} : {len(c['sans_quantite'])} poste(s) sans quantité, {len(c['sans_prix'])} sans prix sur {c['postes']} "
+                          f"(lignes Excel {exemples}…). Vérifier : poste inclus ailleurs, sans objet, ou oubli ?",
+                          [x.get('relpath')] if depose else [])
     else:
         point('lots', 'Lots retenus', 'a_verifier', MAJEUR,
               'Aucun lot coché « retenu » dans la fiche de renseignement : impossible de contrôler les DPGF des lots chiffrés.')

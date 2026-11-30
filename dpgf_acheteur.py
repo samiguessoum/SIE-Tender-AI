@@ -78,8 +78,8 @@ ENTETES = {
     'numero': r'^(n|n°|no|num|numero|n prix|article|art|repere|ref|code|item)$',
     'designation': r'designation|libelle|description',
     'unite': r'^(u|unite|unites|un)$',
-    'qte': r'^(q|qte|qt|quantite|quantites)$',
-    'pu': r'^(pu|p\.u\.?|pu ht|prix unitaire|prix unitaire ht|pu \(?€?\s*ht\)?)',
+    'qte': r'^(q|qte|qt|qte ht|quant|quantite|quantites|qte totale)$',
+    'pu': r'^(pu|p u|p\.u\.?|pu ht|p u ht|pu en|p u en|prix unitaire|prix unitaire ht|pu \(?€?\s*ht\)?)',
     'total': r'(prix )?total|montant|^pt$|^pt ht$',
 }
 

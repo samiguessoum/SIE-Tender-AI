@@ -120,3 +120,14 @@ def test_rapprochement_par_numero_et_designation(tmp_path):
     assert par_row[5]['mode'] == 'numéro identique' and par_row[5]['score'] == 1.0
     assert par_row[10]['mode'] == 'désignation proche' and par_row[10]['unite_differente']
     assert 6 not in par_row
+
+
+def test_entetes_variantes_quant_pu(tmp_path):
+    # En-têtes « QUANT. » et « P.U. en € » (cadres de DPGF d'autres maîtres d'œuvre)
+    from openpyxl import Workbook
+    wb = Workbook(); ws = wb.active; ws.title = 'FICHE 1'
+    ws.append(['DESIGNATION', 'U', 'QUANT.', 'P.U. en €', 'TOTAL en €'])
+    ws.append(['Câble', 'ml', 10, 2.5, '=C2*D2'])
+    f = tmp_path / 'cdpgf.xlsx'; wb.save(f)
+    st = D.lire(f)
+    assert st['colonnes']['qte'] == 'C' and st['colonnes']['pu'] == 'D'
