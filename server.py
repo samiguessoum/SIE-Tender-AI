@@ -367,12 +367,20 @@ def _nom_zip(info: zipfile.ZipInfo) -> str:
     if info.flag_bits & 0x800:
         return info.filename
     brut = info.filename.encode('cp437', errors='replace')
-    for codage in ('utf-8', 'cp850', 'cp1252'):
+    try:
+        return brut.decode('utf-8')
+    except UnicodeDecodeError:
+        pass
+    # Windows : CP850 (DOS) ou CP1252 (ANSI) selon l'outil. On garde le décodage qui donne le plus de lettres françaises.
+    francais = set("éèêëàâäîïôöûüùçÉÈÊÀÂÎÔÛÇœŒ'’")
+    candidats = []
+    for codage in ('cp1252', 'cp850'):
         try:
-            return brut.decode(codage)
+            t = brut.decode(codage)
         except UnicodeDecodeError:
             continue
-    return info.filename
+        candidats.append((sum(c in francais for c in t) - 3 * sum(c in 'ÞþÐð×ÆØ¤' for c in t), t))
+    return max(candidats)[1] if candidats else info.filename
 
 
 def extraire_zip(consultation: str, category: str, archive: Path, prefixe: str, profondeur: int = 0, bilan: dict | None = None) -> dict:
@@ -616,7 +624,9 @@ def analyse_documents(consultation: str):
     with db() as cx:
         rows=cx.execute("SELECT * FROM documents WHERE consultation=? AND category='dce' ORDER BY relpath", (consultation,)).fetchall()
     docs=[dict(r) for r in rows]
-    resultat=analyse_dce.analyser(docs, cache_dir=DATA/'texte')
+    retenus = [re.sub(r'^(?:Lot|Macro-lot)\s*', '', str(l.get('numero', '')), flags=re.I).lstrip('0')
+               for l in (_lots_fiche(consultation).get('lots') or []) if l.get('retenu')]
+    resultat=analyse_dce.analyser(docs, cache_dir=DATA/'texte', lots_retenus=retenus or None)
     ts=timestamp()
     with LOCK, db() as cx:
         cx.execute('INSERT INTO analyses(consultation,created,resultat) VALUES (?,?,?)',

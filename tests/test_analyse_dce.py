@@ -244,3 +244,54 @@ def test_ae_validite_et_delai(tmp_path):
     f = A.analyser(_documents_depuis_dossier(d), cache_dir=tmp_path / 'cache')['fiche']
     assert f['validite_offres']['valeur'] == '180 jours'
     assert f['delai_execution']['valeur'] == '5 mois'
+
+
+RC_STYLE_SEM = """REGLEMENT DE CONSULTATION
+OBJET DU MARCHE : Travaux de modernisation des parcs
+N° DOSSIER D'AFFAIRES : 2026-01-01-TEST
+Pouvoir adjudicateur : SOCIETE TEST
+Activité : Stationnement
+Adresse : 1 rue de la Paix 75002 Paris
+Date limite de réception des candidatures et offres pour les lots 2, 3 : 8 avril 2026 - 12h00
+Date limite de réception des candidatures et offres pour les lots 1 et 5 : 13 avril 2026 -12h00
+Date limite de dépôt des questions sur la plateforme : 1er avril 2026 - 12h00
+☒ 2.3.A La proposition de variantes par les candidats n'est pas autorisée.
+☐ 2.3.B La proposition de variantes par les candidats est autorisée.
+- Lot n° 1 : Curage et Plomberie Parcs
+Nature et étendue des prestations : Travaux de curage
+- Lot n° 2 : Chauffage, Ventilation et Climatisation
+Nature et étendue des prestations : Travaux de chauffage
+une candidature doit être déposée par un candidat ayant réalisé en 2025 un chiffre d'affaires au moins égal à :
+- 1 100 000€ HT pour le lot 1 :
+- 215 000€ HT pour le lot 2 ;
+Le nombre maximal de lots pouvant être attribués au même soumissionnaire est fixé à 2.
+1/ Prix : critère noté sur 45 points
+2/ Qualité et adéquation de l'offre : critère noté sur 50 points selon la répartition suivante :
+- Contenu du mémoire méthodologique – 30 points ;
+- Moyens techniques et humains – 15 points ;
+- Planning – 5 points ;
+3/ Contribution au développement durable : critère noté sur 5 points
+Se présenter à la visite prévue le 27 mars 2026 à 9h00 sur le parc. Les candidats doivent obligatoirement effectuer une visite.
+"""
+
+
+def test_rc_dates_par_lot_points_et_cases_a_cocher(tmp_path):
+    d = tmp_path / 'DCE'
+    d.mkdir()
+    (d / 'TEST _ Reglement de consultation v2.txt').write_text(RC_STYLE_SEM, encoding='utf-8')
+    (d / 'TEST _ Reglement de consultation.txt').write_text('REGLEMENT DE CONSULTATION ancienne version', encoding='utf-8')
+    res = A.analyser(_documents_depuis_dossier(d), cache_dir=tmp_path / 'cache', lots_retenus=['5'])
+    f, titres = res['fiche'], [a['titre'] for a in res['alertes']]
+    assert f['reference']['valeur'] == '2026-01-01-TEST' and f['reference']['source'].endswith('v2.txt')
+    assert f['objet']['valeur'] == 'Travaux de modernisation des parcs'
+    assert f['acheteur']['valeur'] == 'SOCIETE TEST'
+    assert f['date_limite']['iso'] == '2026-04-13T12:00'          # date du lot retenu (5), pas la plus proche
+    assert len(f['date_limite']['par_lot']) == 2 and 'Dates limites différentes selon les lots' in titres
+    assert f['date_limite_questions']['valeur'] == '01/04/2026 à 12h00'
+    assert f['variantes']['valeur'] == 'Non autorisées'         # l'option non cochée est ignorée
+    assert [l['code'] for l in f['lots']['valeur']] == ['1', '2']
+    assert f['lots']['valeur'][1]['intitule'] == 'Chauffage, Ventilation et Climatisation'
+    c = f['criteres']['valeur']
+    assert [(x['code'], x['poids']) for x in c] == [('1', 45), ('2', 50), ('3', 5)] and len(c[1]['sous_criteres']) == 3
+    assert "Chiffre d'affaires minimum exigé par lot" in titres and 'Au plus 2 lot(s) par candidat' in titres
+    assert f['visite']['creneaux'] == ['27 mars 2026 à 9h00']
