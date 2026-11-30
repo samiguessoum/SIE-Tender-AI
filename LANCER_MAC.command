@@ -11,7 +11,7 @@ if [ ! -x "$PY" ]; then
   mkdir -p "$HOME/venvs" && python3 -m venv "$VENV" || { echo "Python 3 introuvable."; read -r; exit 1; }
 fi
 echo "Vérification des dépendances..."
-if "$PY" -c "import fastapi, uvicorn, fitz, docx, openpyxl, pytest, httpx" 2>/dev/null; then
+if "$PY" -c "import fastapi, uvicorn, fitz, docx, openpyxl, xlrd, pytest, httpx" 2>/dev/null; then
   echo "Dépendances déjà installées."
 else
   echo "Installation des dépendances (connexion Internet nécessaire, 1 à 2 minutes)..."

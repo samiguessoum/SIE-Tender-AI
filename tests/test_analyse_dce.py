@@ -331,3 +331,46 @@ def test_rc_criteres_en_tableau_sur_deux_pages(tmp_path):
     assert f['memoire_pages']['valeur'] == '30 pages maximum'
     assert [(c['libelle'], c['poids']) for c in f['criteres']['valeur']] == [
         ('Offre de prix', 40), ('Qualité de la méthodologie', 45), ('Qualité sur les dispositifs QHSE', 15)]
+
+
+RC_STYLE_PLACE = """REGLEMENT DE LA CONSULTATION
+N° de procédure : P9999-AOO-TEST
+La présente consultation porte sur des travaux de réaménagement du siège social.
+Date et heure limites de remise des plis : jeudi 12 février 2026 à 12h00
+mardi 17 février 2026 à 14h00
+Une visite préalable obligatoire sur site est organisée.
+Les candidats ne sont pas autorisés à présenter de solution variante.
+CRITERE 1 : Prix des prestations (50 %)
+CRITERE 2 : Performance environnementale (10 %)
+CRITERE 3 : Valeur technique (40 %)
+Sous critère 1 : Méthodologie 20 %
+Sous critère 2 : Moyens humains 20 %
+Le chiffre d'affaires pondéré minimum exigé est le suivant :
+Lot n°01 400 000 € H.T.
+Lot n°06 3 500 000 € H.T.
+En cas de candidature à plusieurs lots, les seuils se cumulent.
+"""
+
+
+def test_rc_style_place_deux_dates_criteres_et_ca(tmp_path):
+    d = tmp_path / 'DCE'
+    d.mkdir()
+    (d / 'RC.txt').write_text(RC_STYLE_PLACE, encoding='utf-8')
+    res = A.analyser(_documents_depuis_dossier(d), cache_dir=tmp_path / 'cache')
+    f, titres = res['fiche'], [a['titre'] for a in res['alertes']]
+    assert f['reference']['valeur'] == 'P9999-AOO-TEST'
+    assert f["objet"]["valeur"].lower().startswith("des travaux de réaménagement")
+    assert f['date_limite']['iso'] == '2026-02-17T14:00' and 'Deux dates limites dans le RC' in titres
+    assert f['variantes']['valeur'] == 'Non autorisées'
+    assert 'Visite obligatoire' in titres
+    c = f['criteres']['valeur']
+    assert [(x['code'], x['poids']) for x in c] == [('1', 50), ('2', 10), ('3', 40)] and len(c[2]['sous_criteres']) == 2
+    assert "Chiffre d'affaires minimum exigé par lot" in titres
+
+
+def test_registre_questions_reponses_tableur():
+    pages = ["Entité d'Achat : ACOSS\nQuestions | Réponses\n"
+             "La date limite est-elle bien le 17/02 ? | Oui, la date limite de remise des offres est fixée au 17/02/2026.\n"
+             "Peut-on visiter le site un autre jour ? | Non."]
+    q = A.parser_qr(pages, 'Questions réponses.xls')
+    assert [x['num'] for x in q] == [1, 2] and q[0]['reponse'].startswith('Oui')

@@ -34,6 +34,7 @@ def norm(s: str) -> str:
     """Texte sur une ligne : espaces normalisés, apostrophes droites, ligatures dépliées."""
     for a, b in (('’', "'"), ('‘', "'"), ('\xa0', ' '), (' ', ' '), ('ﬀ', 'ff'), ('ﬁ', 'fi'), ('ﬂ', 'fl')):
         s = s.replace(a, b)
+    s = re.sub(r'[\ue000-\uf8ff]', ' • ', s)   # puces des polices Symbol/Wingdings
     return re.sub(r'\s+', ' ', s).strip()
 
 
@@ -95,7 +96,7 @@ TYPES = {
     'ARCHIVE': (21, 'Archive ZIP'),
 }
 
-TEXTE_LISIBLE = {'.pdf', '.docx', '.doc', '.rtf', '.xlsx', '.xlsm', '.txt', '.md', '.csv'}
+TEXTE_LISIBLE = {'.pdf', '.docx', '.doc', '.rtf', '.xlsx', '.xlsm', '.xls', '.txt', '.md', '.csv'}
 NON_LUS = {'PLAN', 'ARCHIVE', 'DIAGNOSTIC', 'FORMULAIRE', 'RC_ANNEXE'}
 
 
@@ -244,11 +245,24 @@ def pages_texte(chemin: Path, nom: str) -> list[str]:
                 for i, row in enumerate(ws.iter_rows(values_only=True)):
                     if i > 5000:
                         break
-                    vals = [str(v).strip() for v in row[:40] if v is not None and str(v).strip()]
+                    vals = [re.sub(r'\s+', ' ', str(v)).strip() for v in row[:40] if v is not None and str(v).strip()]
                     if vals:
                         lignes.append(' | '.join(vals))
                 pages.append('\n'.join(lignes))
             wb.close()
+            return pages
+        if ext == '.xls':   # Excel 97-2003 (questions-réponses, anciens cadres de prix)
+            import xlrd
+            wb = xlrd.open_workbook(file_contents=chemin.read_bytes())
+            pages = []
+            for sh in wb.sheets():
+                lignes = []
+                for i in range(min(sh.nrows, 5000)):
+                    vals = [re.sub(r'\s+', ' ', str(v)).strip() for v in sh.row_values(i)[:40] if str(v).strip()]
+                    vals = [v[:-2] if re.fullmatch(r'\d+\.0', v) else v for v in vals]
+                    if vals:
+                        lignes.append(' | '.join(vals))
+                pages.append('\n'.join(lignes))
             return pages
         if ext in ('.doc', '.rtf'):
             return _doc_ancien(chemin)
@@ -329,7 +343,25 @@ def _date_qr(s):
 def parser_qr(pages: list[str], relpath: str) -> list[dict]:
     """Découpe un fichier de questions-réponses en questions numérotées."""
     items = []
-    if relpath.lower().endswith(('.xlsx', '.xlsm')):
+    if relpath.lower().endswith(('.xlsx', '.xlsm', '.xls')):
+        # Registre « Questions | Réponses » exporté des plateformes (PLACE…) : une ligne par question, numérotée dans l'ordre
+        for p, page in enumerate(pages, 1):
+            lignes = page.split('\n')
+            k0 = next((j for j, l in enumerate(lignes)
+                       if re.fullmatch(r'\s*questions?\s*\|\s*r[ée]ponses?\s*', l, re.I)), None)
+            if k0 is None:
+                continue
+            n = 0
+            for ligne in lignes[k0 + 1:]:
+                cells = [c.strip() for c in ligne.split(' | ')]
+                if len(cells) < 2 or len(cells[0]) < 5:
+                    continue
+                n += 1
+                items.append({'num': n, 'date_question': None, 'date_reponse': None, 'question': norm(cells[0]),
+                              'reponse': norm(' '.join(cells[1:])), 'texte': norm(cells[0] + ' ' + ' '.join(cells[1:])),
+                              'source': relpath, 'page': p})
+        if items:
+            return items
         for p, page in enumerate(pages, 1):
             for ligne in page.split('\n'):
                 cells = [c.strip() for c in ligne.split(' | ')]
@@ -449,7 +481,7 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
     # --- Identification
     r = corpus.chercher(r'Consultation\s*n[°o]\s*:?\s*([A-Z0-9][A-Z0-9._/-]*\d[A-Z0-9._/-]*)', PROC)
     if not r:
-        r = (corpus.chercher(r"N[°o]\s*(?:de )?(?:dossier(?: d'affaires?)?|march[ée]|consultation)\s*:\s*([A-Z0-9][A-Z0-9._/-]{3,30})", RC)
+        r = (corpus.chercher(r"N[°o]\s*(?:de )?(?:dossier(?: d'affaires?)?|march[ée]|consultation|proc[ée]dure)\s*:\s*([A-Z0-9][A-Z0-9._/-]{3,30})", RC)
              or corpus.chercher(r"r[ée]f[ée]rence (?:de la consultation|du march[ée]|de l'avis)\s*(?:est|:)\s*:?\s*([A-Z0-9][A-Z0-9._/-]{2,30})", PROC))
     if not r:
         r = corpus.chercher(r'\b([A-Z]{1,5}\d{2}[-_]\d{2,5})\b', RC, flags=0)
@@ -458,7 +490,7 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
     r = (corpus.chercher(r'prestations suivantes\s*:\s*(.{10,300}?)\s*(?:■|[ÉE]l[ée]ments cl[ée]|$)', RC)
          or corpus.chercher(r'Objet du (?:contrat|march[ée])\s*:\s*(.{10,250}?)\s*(?:Type de|■|N[°o]\s|CPV|Pouvoir adjudicateur|Acheteur|Date limite|Lieu d|$)', PROC)
          or corpus.chercher(r'(?:consultation|march[ée]s?|accord-cadre) (?:a|ont) pour objet\s*:?\s*(.{10,300}?)(?:\.\s|;\s|\s(?:LOT|Lot)\s*\d|$)', PROC)
-         or corpus.chercher(r"pr[ée]sente? (?:r[èe]glement de (?:la )?consultation|consultation|march[ée]) concerne\s+(.{10,250}?)(?:\.\s|$)", RC))
+         or corpus.chercher(r"pr[ée]sente? (?:r[èe]glement de (?:la )?consultation|consultation|march[ée]) (?:concerne|porte sur)\s+(.{10,250}?)(?:\.\s|\s\(|$)", RC))
     if r:
         r = (_casse(r[0])[0].upper() + _casse(r[0])[1:],) + tuple(r[1:])
     fiche['objet'] = champ(*r[:4]) if r else champ(None)
@@ -505,9 +537,20 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
         if r:
             m = r[4]
             d0 = _date_fr(m.group(1), m.group(2), m.group(3))
+            heure, minutes = int(m.group(4)), m.group(5) or '00'
+            page_txt = next(dd['pages'][r[2] - 1] for dd in corpus.docs if dd['relpath'] == r[1])
+            m2 = re.match(r"[^0-9]{0,60}?(\d{1,2})(?:er)?\s+(janvier|f[ée]vrier|mars|avril|mai|juin|juillet|ao[uû]t|septembre|octobre|novembre|d[ée]cembre)"
+                          r"\s+(\d{4})\s*(?:à|a|,|-|–|—)?\s*(\d{1,2})\s*(?:h|heures|:)\s*(\d{2})?", page_txt[m.end():m.end() + 160], re.I)
+            d2 = _date_fr(m2.group(1), m2.group(2), m2.group(3)) if m2 else None
+            if d0 and d2 and d2 > d0:
+                alertes.append({'categorie': 'Administratif', 'priorite': 'haute', 'titre': 'Deux dates limites dans le RC',
+                                'detail': f"Le RC mentionne le {d0.strftime('%d/%m/%Y')} puis le {d2.strftime('%d/%m/%Y')} : la date la plus tardive "
+                                          "est retenue (report probable, l'ancienne date est sans doute barrée). Vérifier dans le RC.",
+                                'source': r[1], 'page': r[2]})
+                d0, heure, minutes = d2, int(m2.group(4)), m2.group(5) or '00'
             if d0:
-                date_rc = {'valeur': f"{d0.strftime('%d/%m/%Y')} à {int(m.group(4))}h{m.group(5) or '00'}",
-                           'iso': f"{d0.isoformat()}T{int(m.group(4)):02d}:{m.group(5) or '00'}",
+                date_rc = {'valeur': f"{d0.strftime('%d/%m/%Y')} à {heure}h{minutes}",
+                           'iso': f"{d0.isoformat()}T{heure:02d}:{minutes}",
                            'source': r[1], 'page': r[2], 'extrait': r[3]}
 
     MOIS_RE = r'(janvier|f[ée]vrier|mars|avril|mai|juin|juillet|ao[uû]t|septembre|octobre|novembre|d[ée]cembre)'
@@ -585,7 +628,7 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
                                           if d1 else champ(None))
 
     # --- Visite
-    r = corpus.chercher(r'(doivent obligatoirement effectuer une visite|visite (?:du site |des lieux )?(?:est )?obligatoire)',
+    r = corpus.chercher(r'(doivent obligatoirement effectuer une visite|visite (?:pr[ée]alable )?(?:du site |des lieux |sur site )?(?:est )?(?:pr[ée]alable )?obligatoire)',
                         ['RC', 'CCAP', 'QR'], groupe=None)
     r_fac = corpus.chercher(r'visite (?:du site |des lieux )?(?:est )?(?:facultative|libre|non obligatoire)', PROC, groupe=None)
     visite = champ('oui', *r[1:4]) if r else (champ('non', *r_fac[1:4]) if r_fac else champ(None))
@@ -651,6 +694,8 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
                            if r1 else champ(None))
     r = corpus.chercher(r'variantes?[^.]{0,80}?(ne sont pas autoris[ée]es|sont autoris[ée]es|sont interdites|non autoris[ée]es|'
                         r'sont admises|ne sont pas admises|n.est pas autoris[ée]e|est autoris[ée]e|n.est pas admise|est admise)', PROC)
+    if not r:
+        r = corpus.chercher(r"(ne sont pas autoris[ée]s? à pr[ée]senter (?:de |des )?(?:solutions? )?variantes?|sont autoris[ée]s? à pr[ée]senter (?:des )?variantes?)", PROC)
     fiche['variantes'] = (champ('Non autorisées' if re.search(r'pas|interdit|non', r[0]) or re.search(r"aucune variante", r[3] or '', re.I)
                                 else 'Autorisées', *r[1:4])
                           if r else champ(None))
@@ -721,7 +766,7 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
     if not lots:
         for d in corpus.de_type('RC'):
             for i, page in enumerate(d['pages'], 1):
-                for m in re.finditer(r"\bLOT\s*n?[°o]?\s*0?(\d{1,2})\s*(?:[–:-]\s*)?([A-ZÀ-Ý][^;•■]{3,220}?)\s*(?=;|•|■|\.\s|\s+Nature et|\s+\d{4}-[A-Z]{1,4}-\d{1,3}\s*[–-]|\bLOT\s*n?[°o]?\s*\d|$)", page, re.I):
+                for m in re.finditer(r"\bLOT\s*n?[°o]?\s*0?(\d{1,2})\s*(?:[–:-]\s*)?([A-ZÀ-Ý][^;•■]{3,220}?)\s*(?=;|•|■|\.\s|\s+Nature et|\s+(?:Chacun|Chaque lot|Les candidats|Le pr[ée]sent|Il est|N[°o]\s)|\s+\d{4}-[A-Z]{1,4}-\d{1,3}\s*[–-]|\bLOT\s*n?[°o]?\s*\d|$)", page, re.I):
                     num, lib = m.group(1), re.sub(r'\s+\d+(?:\.\d+)+$', '', m.group(2).strip(' .,-–')).strip(' .,-–')
                     if not any(l['numero'] == num for l in lots):
                         lots.append({'numero': num, 'parent': None, 'intitule': _casse(lib)})
@@ -795,6 +840,32 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
     if not criteres:
         for d in corpus.de_type('RC'):
             for i, page in enumerate(d['pages'], 1):
+                texte = page + ' ' + (d['pages'][i] if i < len(d['pages']) else '')
+                parents = list(re.finditer(r"CRIT[ÈE]RE\s*(\d)\s*:\s*([^(]{3,80}?)\s*\(\s*(\d{1,3})\s*%", texte, re.I))
+                if len(parents) < 2:
+                    continue
+                arbre = []
+                for k, m in enumerate(parents):
+                    zone = texte[m.end():parents[k + 1].start() if k + 1 < len(parents) else m.end() + 1500]
+                    c = {'code': m.group(1), 'libelle': _casse(m.group(2).strip()), 'poids': int(m.group(3)), 'unite': '%',
+                         'sous_criteres': [], 'source': d['relpath'], 'page': i}
+                    total = 0
+                    for x in re.finditer(r"Sous[- ]crit[èe]re\s*(\d)\s*:\s*(.{5,220}?)\s*(\d{1,3})\s*%", zone, re.I):
+                        if total >= 100:
+                            break                       # variante pour d'autres lots : on garde le premier jeu
+                        lib = re.sub(r'\s*\([^)]*\)\s*$', '', x.group(2)).strip()
+                        c['sous_criteres'].append({'code': f"{c['code']}.{x.group(1)}", 'libelle': lib, 'poids': int(x.group(3)),
+                                                   'unite': '% du critère'})
+                        total += int(x.group(3))
+                    arbre.append(c)
+                if sum(x['poids'] for x in arbre) == 100:
+                    criteres = arbre
+                    break
+            if criteres:
+                break
+    if not criteres:
+        for d in corpus.de_type('RC'):
+            for i, page in enumerate(d['pages'], 1):
                 k = re.search(r'pond[ée]ration', page, re.I)
                 if not k:
                     continue
@@ -860,6 +931,27 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
                                 'detail': ' ; '.join(f"lot {l} : {re.sub(r'[  ]', ' ', v).strip()} € HT" for v, l in seuils)
                                           + ' — candidature rejetée en dessous du seuil.',
                                 'source': d['relpath'], 'page': i, 'lots': [l for _, l in seuils]})
+                break
+    if not any(a['titre'].startswith("Chiffre d'affaires minimum") for a in alertes):
+        for d in corpus.de_type('RC'):
+            for i, page in enumerate(d['pages'], 1):
+                texte = page + ' ' + (d['pages'][i] if i < len(d['pages']) else '')
+                k = re.search(r"(?:capacit[ée] financi[èe]re|CA minimum|chiffres? d'affaires)[^.]{0,200}?(?:minimum|minimal|requis|sup[ée]rieure?)", texte, re.I)
+                if not k:
+                    continue
+                seuils = re.findall(r"Lot\s*n?[°o]?\s*0?(\d{1,2})\s*:?\s*([\d  .]{3,}\d)\s*(?:€|euros)\s*H\.?\s*T", texte[k.start():k.start() + 1500], re.I)
+                if len(seuils) >= 2:
+                    pondere = bool(re.search(r"pond[ée]r", texte[k.start():k.start() + 2500], re.I))
+                    cumul = bool(re.search(r"plusieurs lots[^.]{0,200}(?:cumul|total)", texte, re.I))
+                    alertes.append({'categorie': 'Administratif', 'priorite': 'haute', 'titre': "Chiffre d'affaires minimum exigé par lot",
+                                    'detail': ' ; '.join(f"lot {l} : {re.sub(r'[  .]', ' ', v).strip()} € HT" for l, v in seuils)
+                                              + (' — CA pondérés sur 3 exercices' if pondere else '')
+                                              + (' — seuils CUMULÉS si plusieurs lots' if cumul else '')
+                                              + ' — candidature rejetée en dessous du seuil.',
+                                    'source': d['relpath'], 'page': i, 'lots': [l for l, _ in seuils],
+                                    'seuils': {l: int(re.sub(r'\D', '', v)) for l, v in seuils}, 'pondere': pondere, 'cumul': cumul})
+                    break
+            if any(a['titre'].startswith("Chiffre d'affaires minimum") for a in alertes):
                 break
     r = corpus.chercher(r"(?:nombre maximal de lots(?: pouvant être attribués au même soumissionnaire)?(?: est fix[ée] à)?)\s*:?\s*(\d+)", RC)
     if r:
