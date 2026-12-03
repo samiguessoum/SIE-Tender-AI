@@ -187,3 +187,9 @@ a.btn{text-decoration:none}
 
 .pf-edit-piece{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin:-2px 0 8px 46px;padding:10px 12px;border:1px dashed #b9c6da;border-radius:10px;background:#f8fafd}
 .pf-edit-piece .pf-f{min-width:220px}.pf-edit-actions{display:flex;gap:6px;margin-left:auto}
+
+.pf-menu{position:relative}.pf-menu>summary{list-style:none;cursor:pointer}.pf-menu>summary::-webkit-details-marker{display:none}
+.pf-menu>div{position:absolute;right:0;top:calc(100% + 4px);z-index:30;min-width:180px;background:#fff;border:1px solid #dfe4ec;border-radius:10px;box-shadow:0 8px 24px rgba(20,35,60,.12);padding:5px;display:flex;flex-direction:column}
+.pf-menu>div a,.pf-menu>div button{all:unset;cursor:pointer;padding:8px 10px;border-radius:7px;font-size:13px;color:#24324a}
+.pf-menu>div a:hover,.pf-menu>div button:hover{background:#f1f4f8}.pf-menu>div .danger{color:#b42318}
+a.pf-src{text-decoration:none;cursor:pointer}a.pf-src:hover{filter:brightness(.95);text-decoration:underline}

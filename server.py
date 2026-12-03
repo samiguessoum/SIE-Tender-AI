@@ -341,8 +341,15 @@ async def files_chunk(request: Request, consultation: str, upload_id: str, filen
 
 
 @app.get('/api/files/{consultation}/{doc_id}/download')
-def files_download(consultation: str, doc_id: str):
+def files_download(consultation: str, doc_id: str, inline: int = 0):
+    # inline=1 : PDF et images s'ouvrent dans le navigateur (lien direct vers une page : …?inline=1#page=12).
+    # Les autres formats sont toujours téléchargés (jamais de HTML/SVG affiché depuis le serveur).
     row=get_doc(consultation,doc_id)
+    ext=Path(row['filename']).suffix.lower()
+    types={'.pdf':'application/pdf','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.txt':'text/plain; charset=utf-8'}
+    if inline and ext in types:
+        return FileResponse(row['storepath'], filename=row['filename'], media_type=types[ext], content_disposition_type='inline',
+                            headers={'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'"})
     return FileResponse(row['storepath'], filename=row['filename'], media_type='application/octet-stream')
 
 
