@@ -1244,3 +1244,41 @@ def fiche_pour_interface(resultat: dict) -> dict:
                  for l in (f.get('lots') or {}).get('valeur') or []],
         'sources': '\n'.join(sources),
     }
+
+
+def date_iso(valeur: str) -> str | None:
+    """« 17/02/2026 à 14h00 », « 17/02/2026 14:00 » ou « 17/02/2026 » → « 2026-02-17T14:00 »."""
+    m = re.search(r'(\d{1,2})\s*/\s*(\d{1,2})\s*/\s*(\d{4})(?:\D{0,6}(\d{1,2})\s*(?:h|:)\s*(\d{2})?)?', valeur or '')
+    if not m:
+        return None
+    d = _date_fr(m.group(1), m.group(2), m.group(3))
+    if not d:
+        return None
+    return f"{d.isoformat()}T{int(m.group(4) or 12):02d}:{m.group(5) or '00'}"
+
+
+def appliquer_champs(resultat: dict, champs: dict) -> dict:
+    """Corrections et validations faites à la main dans « Analyse du DCE », appliquées au résultat d'analyse.
+    champs : {cle: {valeur: str | None, verifie: bool, auteur, updated}}. La valeur lue dans le DCE est conservée (valeur_dce)."""
+    if not champs or not resultat:
+        return resultat
+    resultat = json.loads(json.dumps(resultat))
+    fiche = resultat['fiche']
+    for k, c in champs.items():
+        f = fiche.setdefault(k, {'valeur': A_VERIFIER, 'statut': 'a_verifier', 'source': None, 'page': None, 'extrait': None})
+        if not isinstance(f, dict):
+            continue
+        if c.get('valeur') not in (None, ''):
+            f['valeur_dce'] = f.get('valeur') if f.get('statut') == 'extrait' else None
+            f['valeur'], f['statut'], f['corrige'] = c['valeur'], 'extrait', True
+            if not f.get('source'):
+                f['saisie'] = True
+            if k in ('date_limite', 'date_limite_questions'):
+                f['iso'] = date_iso(c['valeur'])
+        if c.get('verifie'):
+            f['verifie'], f['verifie_par'], f['verifie_le'] = True, c.get('auteur') or '', c.get('updated') or ''
+    syn = resultat.get('synthese') or {}
+    syn['champs_extraits'] = [k for k, v in fiche.items() if isinstance(v, dict) and v.get('statut') == 'extrait']
+    syn['champs_a_verifier'] = [k for k, v in fiche.items() if isinstance(v, dict) and v.get('statut') == 'a_verifier']
+    syn['champs_verifies'] = [k for k, v in fiche.items() if isinstance(v, dict) and v.get('verifie')]
+    return resultat

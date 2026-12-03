@@ -106,6 +106,9 @@ def setup():
         # Dérogations formalisées du contrôle final (un point levé = une justification et un auteur)
         cx.execute('CREATE TABLE IF NOT EXISTS controle_derogations (consultation TEXT NOT NULL, code TEXT NOT NULL, '
                    'justification TEXT NOT NULL, auteur TEXT NOT NULL DEFAULT \'\', created TEXT NOT NULL, PRIMARY KEY (consultation, code))')
+        # Informations de l'analyse corrigées ou validées à la main (la valeur lue dans le DCE reste dans le résultat brut)
+        cx.execute('CREATE TABLE IF NOT EXISTS champs_valides (consultation TEXT NOT NULL, champ TEXT NOT NULL, valeur TEXT, '
+                   'verifie INTEGER NOT NULL DEFAULT 0, auteur TEXT NOT NULL DEFAULT \'\', updated TEXT NOT NULL, PRIMARY KEY (consultation, champ))')
         # Corrections manuelles du classement des pièces du DCE (type et/ou lot), réappliquées à chaque analyse
         cx.execute('CREATE TABLE IF NOT EXISTS pieces_corrections (consultation TEXT NOT NULL, relpath TEXT NOT NULL, type TEXT, lot TEXT, '
                    'auteur TEXT NOT NULL DEFAULT \'\', created TEXT NOT NULL, PRIMARY KEY (consultation, relpath))')
@@ -626,6 +629,45 @@ def _alertes(consultation):
     return out
 
 
+def _champs(consultation):
+    with db() as cx:
+        return {r['champ']: {'valeur': r['valeur'], 'verifie': bool(r['verifie']), 'auteur': r['auteur'], 'updated': r['updated']}
+                for r in cx.execute('SELECT * FROM champs_valides WHERE consultation=?', (consultation,)).fetchall()}
+
+
+CHAMPS_MODIFIABLES = {'reference', 'objet', 'procedure', 'date_limite', 'date_limite_questions', 'visite', 'validite_offres',
+                      'delai_execution', 'forme_prix', 'variantes', 'acheteur', 'contact', 'lieu', 'moa', 'moe', 'architecte',
+                      'sps', 'ssi', 'controleur_technique', 'opc', 'trame_memoire', 'memoire_pages'}
+
+
+@app.post('/api/analyse/{consultation}/champs')
+async def analyse_champ(consultation: str, request: Request):
+    # Correction (valeur) et/ou validation (verifie) d'une information de l'analyse. valeur null = valeur du DCE.
+    safe_id(consultation)
+    try:
+        body = await request.json()
+        champ = str(body['champ'])
+        valeur = body.get('valeur')
+        valeur = None if valeur is None else str(valeur).strip()[:1000] or None
+        verifie = bool(body.get('verifie'))
+        auteur = str(body.get('auteur') or '')[:120]
+    except Exception:
+        raise HTTPException(400, 'Format attendu : {"champ": "date_limite", "valeur": "..." | null, "verifie": true}')
+    if champ not in CHAMPS_MODIFIABLES:
+        raise HTTPException(400, 'Information non modifiable')
+    if champ in ('date_limite', 'date_limite_questions') and valeur and not analyse_dce.date_iso(valeur):
+        raise HTTPException(400, 'Date attendue au format JJ/MM/AAAA à HHhMM')
+    with LOCK, db() as cx:
+        if valeur is None and not verifie:
+            cx.execute('DELETE FROM champs_valides WHERE consultation=? AND champ=?', (consultation, champ))
+        else:
+            cx.execute('INSERT INTO champs_valides(consultation,champ,valeur,verifie,auteur,updated) VALUES (?,?,?,?,?,?) '
+                       'ON CONFLICT(consultation,champ) DO UPDATE SET valeur=excluded.valeur, verifie=excluded.verifie, '
+                       'auteur=excluded.auteur, updated=excluded.updated', (consultation, champ, valeur, int(verifie), auteur, timestamp()))
+    journaliser(consultation, 'analyse_champ', {'champ': champ, 'valeur': valeur, 'verifie': verifie, 'auteur': auteur})
+    return analyse_derniere(consultation)
+
+
 def _corrections(consultation):
     with db() as cx:
         return {r['relpath']: {'type': r['type'], 'lot': r['lot']}
@@ -707,7 +749,7 @@ def analyse_documents(consultation: str):
     journaliser(consultation, 'analyse_dce', {'documents': syn['documents'], 'lus': syn['documents_lus'],
                                               'champs_extraits': len(syn['champs_extraits']), 'alertes': syn['alertes']})
     return {'consultation':consultation,'documents_scanned':syn['documents_lus'],'findings':findings[:400],
-            'analyse':resultat,'fiche_interface':analyse_dce.fiche_pour_interface(resultat),
+            'analyse':(r:=analyse_dce.appliquer_champs(resultat,_champs(consultation))),'fiche_interface':analyse_dce.fiche_pour_interface(r),
             'alertes':_alertes(consultation),'notice':resultat['avertissement']}
 
 
@@ -718,7 +760,7 @@ def analyse_derniere(consultation: str):
         row=cx.execute('SELECT created,resultat FROM analyses WHERE consultation=? ORDER BY id DESC LIMIT 1',(consultation,)).fetchone()
     if not row:
         return {'consultation':consultation,'analyse':None,'alertes':_alertes(consultation)}
-    resultat=json.loads(row['resultat'])
+    resultat=analyse_dce.appliquer_champs(json.loads(row['resultat']), _champs(consultation))
     return {'consultation':consultation,'date':row['created'],'analyse':resultat,
             'fiche_interface':analyse_dce.fiche_pour_interface(resultat),'alertes':_alertes(consultation)}
 
@@ -904,7 +946,7 @@ def _controle(consultation):
         docs = [dict(r) for r in cx.execute('SELECT * FROM documents WHERE consultation=? ORDER BY relpath', (consultation,)).fetchall()]
         derog = {r['code']: {'justification': r['justification'], 'auteur': r['auteur'], 'created': r['created']}
                  for r in cx.execute('SELECT * FROM controle_derogations WHERE consultation=?', (consultation,)).fetchall()}
-    analyse = json.loads(an['resultat']) if an else None
+    analyse = analyse_dce.appliquer_champs(json.loads(an['resultat']), _champs(consultation)) if an else None
     deposes = [d for d in docs if d['category'] in CATEGORIES_DEPOT]
     dpgf = []
     for d in docs:

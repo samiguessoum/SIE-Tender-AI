@@ -110,6 +110,30 @@ async function pfAnalyser(){
 // Unité d'un sous-critère : celle du critère si les sous-critères s'additionnent au critère, sinon « % du critère »
 function pfUniteSous(c,x){if(x.unite)return x.unite==='%'?'% du critère':x.unite;const t=(c.sous_criteres||[]).reduce((a,y)=>a+(Number(y.poids)||0),0);
  if(Math.abs(t-Number(c.poids))<0.01)return c.unite==='%'?'%':(c.unite||'');return t===100?'% du critère':(c.unite==='points'?'points':'')}
+// Correction / validation d'une information de l'analyse : enregistrée sur le serveur, reprise par la fiche et le contrôle final
+let pfAnaEdit='';
+function pfChampEditeur(k,c){
+ const v=c.statut==='extrait'?c.valeur:'';
+ const ph={date_limite:'JJ/MM/AAAA à HHhMM',date_limite_questions:'JJ/MM/AAAA à HHhMM',validite_offres:'ex. 120 jours',delai_execution:'ex. 6 mois'}[k]||'';
+ const champ=k==='visite'?`<select class="field" id="pf-champ-v"><option value="oui" ${v==='oui'?'selected':''}>Obligatoire</option><option value="non" ${v==='non'?'selected':''}>Non obligatoire</option></select>`
+  :k==='variantes'?`<select class="field" id="pf-champ-v">${['Autorisées','Non autorisées','Imposées'].map(x=>`<option ${v===x?'selected':''}>${x}</option>`).join('')}</select>`
+  :`<input class="field" id="pf-champ-v" data-k="champ-${k}" value="${pfAttr(v)}" placeholder="${pfAttr(ph)}" onkeydown="if(event.key==='Enter')pfChampEnregistrer('${k}',this.value,true);if(event.key==='Escape'){pfAnaEdit='';render()}">`;
+ return `<div class="pf-champ-edit">${champ}<button class="btn sm primary" onclick="pfChampEnregistrer('${k}',document.getElementById('pf-champ-v').value,true)">Enregistrer et valider</button><button class="btn sm" onclick="pfAnaEdit='';render()">Annuler</button>${c.corrige?`<button class="btn sm ghost" onclick="pfChampEnregistrer('${k}',null,false)">Revenir à la valeur du DCE</button>`:''}</div>${c.valeur_dce?`<div class="pf-sub muted">Valeur lue dans le DCE : ${esc(c.valeur_dce)}</div>`:''}`;
+}
+// Clés de la fiche de renseignement alimentées par chaque information
+const PF_CHAMP_FICHE={reference:['reference'],objet:['objet','intitule'],lieu:['lieu'],date_limite:['dateLimite'],date_limite_questions:['questions'],acheteur:['acheteur'],contact:['contact'],moe:['moe'],architecte:['architecte'],sps:['sps'],ssi:['ssi']};
+async function pfChampEnregistrer(k,valeur,verifie){
+ const id=sieCurrentId();
+ try{
+  const r=await sieJson('/api/analyse/'+encodeURIComponent(id)+'/champs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({champ:k,valeur:valeur===''?null:valeur,verifie,auteur:sieSettings.currentUser||''})});
+  sieAnalyses[id]=r;pfAnaEdit='';
+  const fi=r.fiche_interface||{},fd=ficheData();
+  for(const cle of PF_CHAMP_FICHE[k]||[])if(fi[cle]!==undefined&&fi[cle]!=='')fd[cle]=fi[cle];
+  if(k==='visite'&&fi.visiteObligatoire)fd.visiteObligatoire=fd.visiteCondition=fi.visiteObligatoire;
+  sieQueueSave();
+ }catch(e){alert('Enregistrement impossible : '+e.message)}
+ render();
+}
 function pfAnalyseV2(){
  const id=sieCurrentId(),a=sieAnalyses[id];
  if(!a){sieAnalyses[id]={chargement:true};sieLoadAnalyse(id).then(()=>{if(state.view==='analyse'&&sieCurrentId()===id)render()})}
@@ -126,7 +150,7 @@ function pfAnalyseV2(){
  if(pfAnaOnglet==='pieces')pfAnaOnglet='lot';
  const tabs=`<div class="pf-tabs">${onglets.map(([k,l])=>`<button class="${pfAnaOnglet===k?'on':''}" onclick="pfAnaOnglet='${k}';render()">${l}</button>`).join('')}</div>`;
  const date=a.date?new Date(a.date).toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'}):'';
- const bandeau=`<div class="pf-kpis small4"><div class="pf-kpi"><span>Pièces lues</span><b>${s.documents_lus}</b><small>sur ${s.documents} (plans non lus)</small></div><div class="pf-kpi"><span>Informations trouvées</span><b>${s.champs_extraits.length}</b><small>sur ${s.champs_extraits.length+s.champs_a_verifier.length} · ${s.champs_a_verifier.length} non trouvée(s)</small></div><div class="pf-kpi ${ouvertes.length?'warn':''}"><span>Alertes ouvertes</span><b>${ouvertes.length}</b><small>sur ${al.length}</small></div><div class="pf-kpi"><span>Questions-réponses</span><b>${s.questions_reponses}</b><small>${qr.length} à lire${date?' · '+esc(date):''}</small></div></div>`;
+ const bandeau=`<div class="pf-kpis small4"><div class="pf-kpi"><span>Pièces lues</span><b>${s.documents_lus}</b><small>sur ${s.documents} (plans non lus)</small></div><div class="pf-kpi"><span>Informations trouvées</span><b>${s.champs_extraits.length}</b><small>sur ${s.champs_extraits.length+s.champs_a_verifier.length} · ${(s.champs_verifies||[]).length} vérifiée(s)</small></div><div class="pf-kpi ${ouvertes.length?'warn':''}"><span>Alertes ouvertes</span><b>${ouvertes.length}</b><small>sur ${al.length}</small></div><div class="pf-kpi"><span>Questions-réponses</span><b>${s.questions_reponses}</b><small>${qr.length} à lire${date?' · '+esc(date):''}</small></div></div>`;
  let corps='';
  if(pfAnaOnglet==='synthese'){
   const lib=Object.fromEntries(SIE_CHAMPS);
@@ -134,15 +158,21 @@ function pfAnalyseV2(){
    if(k==='visite'&&c.statut==='extrait')v=(v==='oui'?'Obligatoire':'Non obligatoire')+(c.creneaux&&c.creneaux.length?' — '+c.creneaux.join(' ; '):'')+(c.rendez_vous?' — '+c.rendez_vous:'')+(c.contacts&&c.contacts.length?' — '+c.contacts.join(', '):'');
    return v};
   const bloc=(titre,cles)=>{const trouves=cles.filter(k=>(f[k]||{}).statut==='extrait'),manquants=cles.filter(k=>(f[k]||{}).statut!=='extrait'&&lib[k]);
-   const lignes=trouves.map(k=>{const c=f[k];return `<tr><th>${lib[k]||k}</th><td>${esc(valeur(k))}${c.historique&&c.historique.length?`<div class="pf-sub muted">Remplace : ${c.historique.map(x=>esc(x.valeur)).join(', ')}</div>`:''}</td><td class="right">${sieSrc(c)}</td></tr>`}).join('');
-   return `<div class="pf-ana-bloc"><h4>${titre}</h4>${lignes?`<table class="pf-kv">${lignes}</table>`:''}${manquants.length?`<div class="pf-manquants"><span class="badge amber">Non trouvé</span> ${manquants.map(k=>esc(lib[k])).join(' · ')}</div>`:''}</div>`};
+   const ligne=k=>{const c=f[k]||{};
+    if(pfAnaEdit===k)return `<tr class="pf-edit-row"><th>${lib[k]||k}</th><td colspan="2">${pfChampEditeur(k,c)}</td></tr>`;
+    const etat=(c.verifie?`<span class="badge green" title="Vérifié${c.verifie_par?' par '+pfAttr(c.verifie_par):''}${c.verifie_le?' le '+pfAttr(new Date(c.verifie_le).toLocaleDateString('fr-FR')):''}">Vérifié</span>`:'')
+     +(c.corrige?`<span class="badge blue" title="${c.valeur_dce?'Valeur lue dans le DCE : '+pfAttr(c.valeur_dce):'Saisie à la main'}">${c.saisie?'Saisi':'Corrigé'}</span>`:'');
+    return `<tr class="${c.verifie?'pf-ok':''}"><th>${lib[k]||k}</th><td>${esc(valeur(k))} ${etat}${c.historique&&c.historique.length?`<div class="pf-sub muted">Remplace : ${c.historique.map(x=>esc(x.valeur)).join(', ')}</div>`:''}</td><td class="right nowrap">${c.saisie?'':sieSrc(c)}<button class="btn sm ghost pf-ico ${c.verifie?'on':''}" title="${c.verifie?'Retirer la validation':'Marquer comme vérifié dans la pièce'}" onclick="pfChampEnregistrer('${k}',${c.corrige?pfJs(c.valeur):'null'},${!c.verifie})">✓</button><button class="btn sm ghost pf-ico" title="Corriger" onclick="pfAnaEdit='${k}';render()">✎</button></td></tr>`};
+   const lignes=trouves.map(ligne).join('')+manquants.filter(k=>pfAnaEdit===k).map(ligne).join('');
+   const reste=manquants.filter(k=>pfAnaEdit!==k);
+   return `<div class="pf-ana-bloc"><h4>${titre}</h4>${lignes?`<table class="pf-kv">${lignes}</table>`:''}${reste.length?`<div class="pf-manquants"><span class="badge amber">Non trouvé</span> ${reste.map(k=>`<button class="pf-lienbtn" title="Saisir cette information" onclick="pfAnaEdit='${k}';render()">${esc(lib[k])} ＋</button>`).join(' · ')}</div>`:''}</div>`};
   const blocs=bloc('Identification',['reference','objet','procedure','acheteur','contact','lieu'])
    +bloc('Calendrier',['date_limite','date_limite_questions','visite','delai_execution'])
    +bloc('Conditions de l’offre',['validite_offres','forme_prix','variantes','memoire_pages','trame_memoire'])
    +bloc('Intervenants',['moa','moe','architecte','sps','ssi','controleur_technique','opc']);
   const lots=(f.lots&&f.lots.valeur||[]);
   const retenus=new Set(((state.fiches[id]||{}).lots||[]).filter(l=>l.retenu).map(l=>String(l.numero)));
-  corps=pfCarte('Informations de la consultation','Cliquez une source pour ouvrir la pièce à la page citée ; survolez-la pour lire l’extrait.','',`<div class="card-body pf-ana-blocs">${blocs}</div>`)
+  corps=pfCarte('Informations de la consultation','Ouvrez la source (↗) pour vérifier dans la pièce, puis validez (✓) ou corrigez (✎). La fiche et le contrôle final reprennent ces valeurs.','',`<div class="card-body pf-ana-blocs">${blocs}</div>`)
    +pfCarte(`Lots (${lots.length})`,lots.length?'Cochez les lots auxquels SIE répond dans la fiche GO / NO GO.':'',lots.length?`<button class="btn sm" onclick="go('fiche')">Fiche GO / NO GO →</button>`:'',lots.length?`<div class="table-wrap"><table class="pf-table">${lots.map(l=>`<tr><td class="nowrap"><b>${esc(l.numero)}</b> ${retenus.has(String(l.numero))?'<span class="badge green">Retenu</span>':''}</td><td>${l.sous_lots&&l.sous_lots.length?l.sous_lots.map(x=>esc(x.numero+' '+x.intitule)).join('<br>'):esc(l.intitule)}</td></tr>`).join('')}</table></div>`:pfVide('Aucun lot identifié : marché non alloti ou à vérifier dans le RC.'));
  }else if(pfAnaOnglet==='criteres'){
   const crit=(f.criteres&&f.criteres.valeur||[]);

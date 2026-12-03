@@ -199,3 +199,8 @@ a.pf-src{text-decoration:none;cursor:pointer}a.pf-src:hover{filter:brightness(.9
 .pf-ana-bloc .pf-kv{width:100%}
 .pf-manquants{margin-top:6px;padding:7px 10px;border-radius:8px;background:#fffaf0;color:#6b5a2e;font-size:12.5px;line-height:1.6}
 a.pf-lien{color:#1f4e8c;text-decoration:none}a.pf-lien:hover{text-decoration:underline}
+
+.pf-ico{min-width:28px;padding:3px 6px!important;color:#7a8597}.pf-ico.on{color:#1c7c45;background:#e3f6ea}
+.pf-kv tr.pf-ok th{color:#1c7c45}
+.pf-champ-edit{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.pf-champ-edit .field{flex:1 1 240px;min-width:200px}
+.pf-lienbtn{all:unset;cursor:pointer;color:#7a5a12;border-bottom:1px dashed #c9a85a}.pf-lienbtn:hover{color:#1f4e8c;border-color:#1f4e8c}

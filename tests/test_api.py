@@ -272,3 +272,18 @@ def test_correction_manuelle_d_une_piece(client):
     assert a['inventaire'][0]['type'] == 'RC' and a['inventaire'][0]['lot'] == '6' and a['fiche']['reference']['valeur'] == 'CORR-1'
     client.post('/api/pieces/AO9/corrections', json={'relpath': 'DCE/Divers/doc.txt', 'type': None, 'lot': None})
     assert client.post('/api/analyse/AO9').json()['analyse']['inventaire'][0]['type'] == 'AUTRE'
+
+
+def test_correction_et_validation_d_une_information(client):
+    rc = 'Règlement de la consultation\nN° de procédure : CHAMP-1\nDate limite de remise des plis 15 / 12 / 2099 à 12 heures\n'.encode('utf-8')
+    client.post('/api/files/AO10/upload', files={'file': ('RC.txt', rc, 'text/plain')}, data={'category': 'dce', 'relpath': 'DCE/RC.txt'})
+    client.post('/api/analyse/AO10')
+    assert client.post('/api/analyse/AO10/champs', json={'champ': 'inconnu', 'valeur': 'x'}).status_code == 400
+    assert client.post('/api/analyse/AO10/champs', json={'champ': 'date_limite', 'valeur': 'demain'}).status_code == 400
+    r = client.post('/api/analyse/AO10/champs', json={'champ': 'date_limite', 'valeur': '16/12/2099 à 10h00', 'verifie': True}).json()
+    f = r['analyse']['fiche']['date_limite']
+    assert f['valeur'] == '16/12/2099 à 10h00' and f['iso'] == '2099-12-16T10:00' and f['verifie']
+    assert client.get('/api/analyse/AO10').json()['analyse']['fiche']['date_limite']['verifie']
+    assert 'Date limite : 16/12/2099' in ' '.join(p['titre'] for p in client.get('/api/controle/AO10').json()['points'])
+    client.post('/api/analyse/AO10/champs', json={'champ': 'date_limite', 'valeur': None, 'verifie': False})
+    assert client.get('/api/analyse/AO10').json()['analyse']['fiche']['date_limite']['valeur'].startswith('15/12/2099')

@@ -413,3 +413,19 @@ def test_corrections_manuelles_du_classement(tmp_path):
     assert apres['fiche']['reference']['valeur'] == 'P9999-AOO-TEST'
     inv = {e['relpath']: e for e in apres['inventaire']}
     assert inv['DCE/Divers/document 12.txt']['corrige'] and inv['DCE/Divers/plan elec.pdf']['lot'] == '6'
+
+
+def test_champs_corriges_et_valides(tmp_path):
+    d = tmp_path / 'DCE'
+    d.mkdir()
+    (d / 'RC.txt').write_text(RC_STYLE_PLACE, encoding='utf-8')
+    res = A.analyser(_documents_depuis_dossier(d), cache_dir=tmp_path / 'c')
+    out = A.appliquer_champs(res, {'date_limite': {'valeur': '20/02/2026 à 10h00', 'verifie': True, 'auteur': 'Sami'},
+                                   'reference': {'valeur': None, 'verifie': True},
+                                   'lieu': {'valeur': 'Montreuil', 'verifie': False}})
+    f = out['fiche']
+    assert f['date_limite']['valeur'] == '20/02/2026 à 10h00' and f['date_limite']['iso'] == '2026-02-20T10:00'
+    assert f['date_limite']['valeur_dce'] == '17/02/2026 à 14h00' and f['date_limite']['verifie']
+    assert f['reference']['valeur'] == 'P9999-AOO-TEST' and f['reference']['verifie'] and not f['reference'].get('corrige')
+    assert f['lieu']['valeur'] == 'Montreuil' and f['lieu']['saisie'] and 'lieu' in out['synthese']['champs_extraits']
+    assert res['fiche']['date_limite']['valeur'] == '17/02/2026 à 14h00'          # le résultat brut n'est pas modifié
