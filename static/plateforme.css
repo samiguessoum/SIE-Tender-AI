@@ -221,3 +221,9 @@ a.pf-lien{color:#1f4e8c;text-decoration:none}a.pf-lien:hover{text-decoration:und
 .pf-dec-form .pf-f{min-width:200px;flex:1}.pf-dec-titre{width:100%;font-weight:700}
 .pf-hist{margin:0 18px 14px;font-size:12.5px}.pf-hist summary{cursor:pointer;color:#5b6676}
 .btn.danger{background:#b42318;color:#fff;border-color:#b42318}
+
+.pf-aide{display:flex;flex-direction:column;gap:2px}
+.pf-aide-l{display:grid;grid-template-columns:26px 1fr;gap:10px;padding:9px 4px;border-bottom:1px solid #eef1f5}.pf-aide-l:last-child{border-bottom:0}
+.pf-aide-l>span{width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:12px;margin-top:1px}
+.pf-aide-l.vert>span{background:#e3f6ea;color:#1c7c45}.pf-aide-l.rouge>span{background:#fde2e2;color:#b42318}.pf-aide-l.orange>span{background:#fdf0cf;color:#9a6700}
+.pf-aide-l.info>span,.pf-aide-l.gris>span{background:#eef1f5;color:#6b7686}.pf-aide-l b{font-size:13.5px}

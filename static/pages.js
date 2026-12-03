@@ -336,6 +336,52 @@ function pfDecisionCarte(id,f){
   <div class="pf-seg lg">${[['GO','GO — répondre'],['NO GO','NO GO']].map(([x,l])=>`<button class="${d===x?'on':''} ${x==='GO'?'g':'r'}" onclick="state.pfDecisionEdit='${x}';render()">${l}</button>`).join('')}${d?`<button onclick="pfDecisionValider('')">Remettre en attente</button>`:''}</div></div>${form}
   ${(f.decisions||[]).length>1?`<details class="pf-hist"><summary>Historique des décisions (${f.decisions.length})</summary>${f.decisions.slice().reverse().map(x=>`<div class="pf-sub">${esc(x.date)} — <b>${esc(x.decision||'En attente')}</b>${x.lots&&x.lots.length?' ('+esc(x.lots.join(', '))+')':''}${x.motif?' · '+esc(x.motif):''}${x.par?' · '+esc(x.par):''}${x.note?' · « '+esc(x.note)+' »':''}</div>`).join('')}</details>`:''}</section>`;
 }
+// Aide à la décision : faits tirés de l'analyse et des paramètres de SIE, sans IA ni recommandation automatique
+function pfAideDecision(id,f){
+ const an=(sieAnalyses[id]||{}).analyse;if(!an)return '';
+ const fi=an.fiche||{},al=an.alertes||[],cl=an.clauses||[],lignes=[];
+ const L=(etat,titre,texte,src)=>lignes.push({etat,titre,texte,src});
+ const code=l=>String(l.code||String(l.numero||'').replace(/^\D+/,'')).replace(/^0+(?=\d)/,'');
+ // 1. délai
+ const dl=fi.date_limite||{};
+ if(dl.iso){const d=new Date(dl.iso),j=Math.ceil((d-new Date())/864e5);let ouvres=0;for(let t=new Date(),k=0;t<d&&k<400;k++){t.setDate(t.getDate()+1);if(t.getDay()%6)ouvres++}
+  L(j<0?'gris':ouvres<7?'rouge':ouvres<15?'orange':'vert','Délai de réponse',j<0?`Remise passée (${esc(dl.valeur)}).`:`${ouvres} jour(s) ouvré(s) jusqu’au ${esc(dl.valeur)}.`,dl)}
+ else L('orange','Délai de réponse','Date limite non trouvée : la compléter dans l’analyse.');
+ // 2. visite
+ const vi=fi.visite||{};
+ if(vi.statut==='extrait'&&vi.valeur==='oui')L(f.responsable?'vert':'orange','Visite obligatoire',`${vi.creneaux&&vi.creneaux.length?'Créneaux : '+esc(vi.creneaux.join(' ; '))+'. ':''}${f.responsable?'Responsable SIE : '+esc(f.responsable)+'.':'Aucun responsable SIE désigné.'}`,vi);
+ // 3. lots
+ const sie=f.lots.filter(l=>pfEstLotSIE(l.intitule)),ret=f.lots.filter(l=>l.retenu);
+ if(f.lots.length)L(sie.length?'vert':'rouge','Lots dans le métier de SIE',sie.length?esc(sie.map(l=>l.numero+' ('+l.intitule+')').join(' ; ')):'Aucun intitulé de lot ne correspond au métier de SIE.');
+ // 4. capacité financière
+ const caAl=al.find(x=>x.seuils);
+ if(caAl){const vises=(ret.length?ret:sie).map(code).filter(c=>caAl.seuils[c]);
+  const exige=vises.length?(caAl.cumul?vises.reduce((a,c)=>a+caAl.seuils[c],0):Math.max(...vises.map(c=>caAl.seuils[c]))):0;
+  const cas=((sieSettings.entreprise||{}).ca||[]).filter(x=>x>0),w=caAl.ponderation;
+  const ref=!cas.length?null:(w&&cas.length>=3?cas.slice(0,3).reduce((a,c,i)=>a+c*w[i]/100,0):caAl.pondere?cas.reduce((a,b)=>a+b,0)/cas.length:cas[0]);
+  const m=n=>Math.round(n).toLocaleString('fr-FR')+' € HT';
+  if(!vises.length)L('orange','Capacité financière','Seuils de CA par lot dans le RC : cocher les lots visés pour comparer.',caAl);
+  else if(ref==null)L('orange','Capacité financière',`Exigé : ${m(exige)} (${vises.length>1&&caAl.cumul?'cumul des lots '+vises.join(', '):'lot '+vises.join(', ')}). Renseigner le CA de SIE dans Paramètres › Entreprise.`,caAl);
+  else L(ref>=exige?'vert':'rouge','Capacité financière',`CA de référence ${m(ref)}${w&&cas.length>=3?' (pondéré '+w.join('/')+')':''} ${ref>=exige?'≥':'<'} exigé ${m(exige)} (${vises.length>1&&caAl.cumul?'cumul des lots '+vises.join(', '):'lot '+vises.join(', ')})${ref<exige?' : candidature rejetée en dessous du seuil.':'.'}`,caAl);
+ }
+ // 5. qualifications
+ const qp=((fi.pieces_exigees||{}).valeur||[]).filter(p=>/qualif|certificat/i.test(p.piece));const qa=al.filter(x=>/^Qualification exigée/.test(x.titre));
+ if(qp.length||qa.length){const mine=String((sieSettings.entreprise||{}).qualifications||'').trim();
+  L(mine?'orange':'orange','Qualifications exigées',`${qa.map(x=>esc(x.detail||x.titre)).join(' ; ')||'Le RC demande des qualifications professionnelles.'} ${mine?'À comparer avec celles de SIE : '+esc(mine.split('\n').join(', '))+'.':'Renseigner les qualifications de SIE dans Paramètres › Entreprise.'}`,qa[0]||qp[0])}
+ // 6. critères
+ const cr=(fi.criteres||{}).valeur||[];const prix=cr.find(c=>/prix/i.test(c.libelle));
+ if(cr.length)L('info','Critères de jugement',cr.map(c=>`${esc(c.libelle)} ${c.poids}${c.unite==='%'?' %':' pts'}`).join(' · ')+(prix?` — le prix pèse ${prix.poids}${prix.unite==='%'?' %':' pts'}.`:''),fi.criteres);
+ // 7. clauses
+ const v=k=>(cl.find(x=>x.cle===k)||{}).valeur;const pen=v('penalites_retard'),plaf=v('plafond_penalites'),ret_g=v('retenue_garantie'),av=v('avance');
+ if(cl.length)L(plaf==='Non plafonnées'||av==='Aucune'?'orange':'info','Clauses financières',[pen&&'pénalités '+pen,plaf&&'plafond '+plaf,ret_g&&'retenue '+ret_g,av&&'avance '+av].filter(Boolean).map(esc).join(' · ')||'Voir l’onglet Clauses du CCAP.');
+ // 8. alertes bloquantes
+ const bloq=(sieAnalyses[id].alertes||[]).filter(x=>x.statut==='Bloquant');
+ if(bloq.length)L('rouge','Alertes bloquantes',bloq.map(x=>esc(x.titre)).join(' ; '));
+ const ico={vert:'✓',orange:'!',rouge:'✕',info:'i',gris:'–'};
+ const n=k=>lignes.filter(x=>x.etat===k).length;
+ return pfCarte('Aide à la décision',`${n('rouge')} point(s) bloquant(s) · ${n('orange')} à vérifier · ${n('vert')} favorable(s). Faits tirés du DCE et des paramètres de SIE : la décision reste à la direction.`,'',
+  `<div class="card-body pf-aide">${lignes.map(x=>`<div class="pf-aide-l ${x.etat}"><span>${ico[x.etat]}</span><div><b>${x.titre}</b><div class="pf-sub">${x.texte} ${x.src&&x.src.source?sieSrc(x.src):''}</div></div></div>`).join('')}</div>`);
+}
 function pfDecisionValider(d){
  const f=ficheData(),ret=f.lots.filter(l=>l.retenu).map(l=>l.numero);
  const motif=d==='NO GO'?(document.getElementById('pf-dec-motif')||{}).value:'';
@@ -357,7 +403,7 @@ function pfFicheV2(){
  const go=f.decision==='GO',nb=PF_FICHE_CHAMPS.filter(k=>String(f[k]||'').trim()).length;
  const vis=(sieSettings.visitors||[]).filter(v=>v.status!=='Inactif');
  const actions=`${a&&a.fiche_interface?`<button class="btn" onclick="go('analyse')">Vérifier dans l’analyse →</button>`:''}<button class="btn primary" onclick="fichePrint()">📄 Imprimer / PDF</button>`;
- const decision=pfDecisionCarte(id,f);
+ const decision=pfAideDecision(id,f)+pfDecisionCarte(id,f);
  const lots=pfLotsCarte(id,f);
  return pfTete('Fiche de renseignement & GO / NO GO','Fiche selon le modèle SIE. Les informations viennent de l’analyse du DCE, où elles se vérifient et se corrigent ; ici on décide.',actions)
  +decision
@@ -506,6 +552,12 @@ function pfEntreprise(){
  return pfCarte("Chiffre d'affaires de SIE",'','',`<div class="card-body pf-grid1"><div class="pf-grid3">${[0,1,2].map(i=>`<label class="pf-f"><span>CA HT exercice ${an-1-i}</span><input class="field" inputmode="numeric" data-k="ca${i}" placeholder="ex. 4 200 000" value="${pfAttr(f(ca[i]))}" oninput="pfCA(${i},this.value)" onchange="this.value=this.value?Number(this.value.replace(/\D/g,'')).toLocaleString('fr-FR'):''"></label>`).join('')}</div>
  <p class="pf-note">Utilisé par le contrôle « Dossier & dépôt » : si un RC fixe un chiffre d'affaires minimum par lot, l'outil le compare au dernier exercice (ou à la moyenne quand le RC parle de CA pondéré) et additionne les seuils des lots retenus quand le RC les cumule. Ces montants restent sur le serveur SIE et ne sont jamais envoyés à l'IA.</p></div>`);
 }
+function pfEntrepriseQualif(){
+ const e=sieSettings.entreprise||{};
+ return pfCarte('Qualifications et métier de SIE','Servent à l’aide à la décision GO / NO GO.','',`<div class="card-body pf-grid1">
+  <label class="pf-f"><span>Qualifications et certifications détenues (une par ligne)</span><textarea class="field" rows="4" data-k="qualifs" placeholder="ex. Qualifelec E3 / SSI\nQualibat 5312\nSS4 amiante" oninput="sieSettings.entreprise=sieSettings.entreprise||{};sieSettings.entreprise.qualifications=this.value;sieSettingsPersist();sieQueueSave()">${esc(e.qualifications||'')}</textarea></label>
+  <label class="pf-f"><span>Mots qui désignent le métier de SIE dans l’intitulé d’un lot (séparés par des virgules)</span><textarea class="field" rows="3" data-k="metier" oninput="sieSettings.metierSIE=this.value;sieSettingsPersist();sieQueueSave()">${esc(sieSettings.metierSIE||PF_METIER_DEFAUT)}</textarea></label></div>`);
+}
 function pfParametresV2(){
  const type=pfParamOnglet,[titre,champs]=PF_PARAM[type]||['',[]],liste=sieSettings[type]||[];
  const nom=o=>type==='users'?([o.first,o.last].filter(Boolean).join(' ')||'Nouvel utilisateur'):(o.name||(type==='suppliers'?'Nouveau fournisseur':'Nouvelle personne'));
@@ -516,7 +568,7 @@ function pfParametresV2(){
  const ia=sieIA.statut||{};
  return pfTete('Paramètres','Référentiels partagés par toutes les consultations : fournisseurs, équipe et personnes disponibles pour les visites.')
  +`<div class="pf-tabs">${Object.entries(PF_PARAM).map(([k,[l]])=>`<button class="${type===k?'on':''}" onclick="pfParamOnglet='${k}';pfParamOuvert='';render()">${l} <b class="pf-count-b">${(sieSettings[k]||[]).length}</b></button>`).join('')}<button class="${type==='entreprise'?'on':''}" onclick="pfParamOnglet='entreprise';render()">Entreprise</button><button class="${type==='systeme'?'on':''}" onclick="pfParamOnglet='systeme';render()">Système</button></div>`
- +(type==='entreprise'?pfEntreprise():'')
+ +(type==='entreprise'?pfEntreprise()+pfEntrepriseQualif():'')
  +(type==='entreprise'?'':type==='systeme'?pfCarte('Rédaction assistée par IA','','',`<div class="card-body pf-grid1"><div class="pf-kv-l"><span>État</span><b>${ia.configure?'<span class="badge green">Active</span>':'<span class="badge amber">Non configurée</span>'}</b></div><div class="pf-kv-l"><span>Modèle</span><b>${esc(ia.modele||'—')}</b></div><div class="pf-kv-l"><span>Point d’accès</span><b>${esc(ia.point_acces||'—')}</b></div><div class="pf-kv-l"><span>Mémoires dans la bibliothèque</span><b>${ia.archives_memoire??'—'}</b></div><p class="pf-note">La clé est lue dans le fichier ia.env du dossier de données du serveur ; elle n’est jamais affichée ni enregistrée dans la base.</p></div>`)
   +pfCarte('Données','','',`<div class="card-body pf-grid1"><div class="pf-kv-l"><span>Enregistrement</span><b>${esc(sieStorageStatus)}</b></div><div class="pf-kv-l"><span>Consultations</span><b>${pfToutes().length}</b></div><p class="pf-note">Toutes les données sont sur le serveur SIE. Un historique des 200 dernières versions est conservé pour restauration.</p></div>`)
  :pfCarte(titre,'',`<button class="btn primary sm" onclick="pfParamAjouter('${type}')">＋ Ajouter</button>`,liste.length?`<div class="card-body pf-param">${liste.map(o=>`<div class="pf-param-row ${o.status==='Inactif'?'off':''} ${pfParamOuvert===o.id?'open':''}"><div class="pf-param-h" onclick="${pfParamOuvert===o.id?`pfParamFermer('${type}','${o.id}')`:`pfParamOuvert='${o.id}';render()`}"><div><b>${esc(nom(o))}</b><div class="pf-sub muted">${esc(resume(o))}</div></div>${o.status==='Inactif'?'<span class="badge gray">Inactif</span>':''}<span class="muted">${pfParamOuvert===o.id?'▴':'▾'}</span></div>${pfParamOuvert===o.id?fiche(o):''}</div>`).join('')}</div>`:pfVide('Aucune fiche.',`<button class="btn" onclick="pfParamAjouter('${type}')">＋ Ajouter</button>`)));
