@@ -382,6 +382,36 @@ function pfAideDecision(id,f){
  return pfCarte('Aide à la décision',`${n('rouge')} point(s) bloquant(s) · ${n('orange')} à vérifier · ${n('vert')} favorable(s). Faits tirés du DCE et des paramètres de SIE : la décision reste à la direction.`,'',
   `<div class="card-body pf-aide">${lignes.map(x=>`<div class="pf-aide-l ${x.etat}"><span>${ico[x.etat]}</span><div><b>${x.titre}</b><div class="pf-sub">${x.texte} ${x.src&&x.src.source?sieSrc(x.src):''}</div></div></div>`).join('')}</div>`);
 }
+// Fiche imprimable / PDF : informations de l'analyse (avec leur source), lots, aide à la décision et décision tracée
+fichePrint=function(){
+ const id=sieCurrentId(),c=dceCase(),f=ficheData(),an=(sieAnalyses[id]||{}).analyse;
+ if(an)pfSyncFiche(id);
+ const fi=(an&&an.fiche)||{};
+ const val=k=>{const x=fi[k]||{};if(x.statut!=='extrait')return ['À vérifier',''];let v=x.valeur;if(k==='visite')v=(v==='oui'?'Obligatoire':'Non obligatoire')+(x.creneaux&&x.creneaux.length?' — '+x.creneaux.join(' ; '):'');
+  return [v,(x.verifie?'Vérifié · ':'')+(x.saisie?'saisi':x.source?String(x.source).split('/').pop()+(x.page?' p. '+x.page:''):'')]};
+ const sec=(t,rows)=>`<h2>${t}</h2><table>${rows.map(([l,v,src])=>`<tr><th>${esc(l)}</th><td>${esc(v||'À vérifier')}${src?`<span class="src">${esc(src)}</span>`:''}</td></tr>`).join('')}</table>`;
+ const lignes=(arr)=>arr.map(([k,l])=>{const [v,src]=val(k);return [l,v,src]});
+ const aide=document.createElement('div');aide.innerHTML=pfAideDecision(id,f)||'';
+ const aideTxt=[...aide.querySelectorAll('.pf-aide-l')].map(x=>{const t=x.cloneNode(true);t.querySelectorAll('.sourcechip,.pf-src').forEach(z=>z.remove());const e={vert:'Favorable',orange:'À vérifier',rouge:'Bloquant',info:'Info',gris:'—'}[x.className.split(' ')[1]]||'';return [t.querySelector('b').innerText,e,t.querySelector('.pf-sub').innerText.trim()]});
+ const html=`<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Fiche de renseignement SIE — ${esc(c.id)}</title><style>
+ @page{size:A4;margin:14mm}*{box-sizing:border-box}body{font:11.5px Arial,sans-serif;color:#17263a;max-width:900px;margin:24px auto;padding:0 20px}h1{font-size:19px;margin:0 0 4px}h2{font-size:13px;margin:18px 0 6px;padding-bottom:4px;border-bottom:2px solid #1f4e8c;color:#1f4e8c;text-transform:uppercase;letter-spacing:.04em}
+ table{width:100%;border-collapse:collapse}th,td{border:1px solid #d6dde8;padding:6px 8px;text-align:left;vertical-align:top}th{width:32%;background:#f4f6fa;font-weight:600}.src{display:block;color:#7a8597;font-size:10px;margin-top:2px}
+ .sub{color:#5b6676;margin:0 0 10px}.toolbar{margin-bottom:14px;display:flex;gap:8px}.toolbar button{padding:7px 12px;border:1px solid #b9c6da;border-radius:6px;background:#fff;cursor:pointer}
+ .Bloquant{color:#b42318;font-weight:700}.Favorable{color:#1c7c45;font-weight:700}.À.vérifier{color:#9a6700}.dec{font-size:15px;font-weight:700}.go{color:#1c7c45}.nogo{color:#b42318}
+ @media print{.toolbar{display:none}body{margin:0;max-width:none}}</style></head><body>
+ <div class="toolbar"><button onclick="window.print()">Imprimer / Enregistrer en PDF</button><button onclick="window.close()">Fermer</button></div>
+ <h1>FICHE DE RENSEIGNEMENT — ${esc(c.id)}</h1><p class="sub">${esc(c.name||'')} · éditée le ${new Date().toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'})} · informations issues de l’analyse du DCE (pièce et page indiquées)</p>
+ ${sec('1. Identification',lignes([['reference','Consultation n°'],['objet','Objet du marché'],['procedure','Procédure'],['lieu','Lieu d’exécution']]))}
+ ${sec('2. Acteurs',lignes([['acheteur','Acheteur'],['moa','Maître d’ouvrage'],['moe','Maître d’œuvre'],['architecte','Architecte'],['sps','Coordonnateur SPS'],['ssi','Coordonnateur SSI']]))}
+ ${sec('3. Dates et visite',[...lignes([['date_limite','Date et heure limites de remise'],['date_limite_questions','Date limite des questions'],['delai_execution','Délai d’exécution'],['visite','Visite']]),['Responsable SIE de la visite',f.responsable||'À désigner','']])}
+ <h2>4. Lots</h2><table><thead><tr><th style="width:12%">Lot</th><th style="width:auto">Intitulé</th><th style="width:14%">Métier SIE</th><th style="width:12%">Visé</th></tr></thead><tbody>${(f.lots||[]).map(l=>`<tr><td>${esc(l.numero)}</td><td>${esc(l.intitule)}</td><td>${pfEstLotSIE(l.intitule)?'Oui':''}</td><td>${l.retenu?'<b>Oui</b>':''}</td></tr>`).join('')||'<tr><td colspan="4">Aucun lot identifié</td></tr>'}</tbody></table>
+ <h2>5. Aide à la décision</h2><table>${aideTxt.map(([t,e,d])=>`<tr><th>${esc(t)}</th><td><span class="${esc(e)}">${esc(e)}</span> ${esc(d)}</td></tr>`).join('')||'<tr><td>Analyse du DCE non disponible.</td></tr>'}</table>
+ <h2>6. Décision de la direction</h2><table><tr><th>Décision</th><td class="dec ${f.decision==='GO'?'go':f.decision?'nogo':''}">${esc(f.decision||'En attente')}${f.decision==='GO'&&(f.decisionLots||[]).length?' — '+esc(f.decisionLots.join(', ')):''}</td></tr>
+ ${f.decisionMotif?`<tr><th>Motif</th><td>${esc(f.decisionMotif)}</td></tr>`:''}<tr><th>Décidé par / le</th><td>${esc(f.decisionPar||'—')} ${f.decisionDate?'· '+esc(f.decisionDate):''}</td></tr>${f.decisionNote?`<tr><th>Commentaire de décision</th><td>${esc(f.decisionNote)}</td></tr>`:''}<tr><th>Observations de la direction</th><td>${esc(f.commentaire||'—')}</td></tr></table>
+ </body></html>`;
+ const w=window.open('','_blank');if(!w){alert('Autorisez les fenêtres contextuelles pour ouvrir la fiche imprimable.');return}
+ w.document.open();w.document.write(html);w.document.close();w.focus();
+};
 function pfDecisionValider(d){
  const f=ficheData(),ret=f.lots.filter(l=>l.retenu).map(l=>l.numero);
  const motif=d==='NO GO'?(document.getElementById('pf-dec-motif')||{}).value:'';
