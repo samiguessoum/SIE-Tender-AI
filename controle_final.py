@@ -230,12 +230,17 @@ def controler(*, analyse: dict | None, deposes: list[dict], alertes: list[dict],
                   f"Le RC exige {exige:,.0f} € HT ({regle}). Renseignez le chiffre d'affaires de SIE dans Paramètres "
                   "pour que l'outil vérifie ce seuil.".replace(',', ' '), source=src)
             break
-        ref = sum(cas) / len(cas) if al.get('pondere') else cas[0]
-        base = f"moyenne des {len(cas)} exercice(s) saisis" if al.get('pondere') else 'dernier exercice saisi'
+        w = al.get('ponderation')
+        if w and len(cas) >= 3 and abs(sum(w) - 100) < 1:
+            ref = sum(c * p / 100 for c, p in zip(cas[:3], w))     # somme des CA pondérés (n-1, n-2, n-3)
+            base = 'CA pondérés ' + ' / '.join(f'{p} %' for p in w) + ' des 3 exercices saisis'
+        else:
+            ref = sum(cas) / len(cas) if al.get('pondere') else cas[0]
+            base = f"moyenne des {len(cas)} exercice(s) saisis" if al.get('pondere') else 'dernier exercice saisi'
         ok = ref >= exige
         detail = (f"CA de référence {ref:,.0f} € HT ({base}) {'≥' if ok else '<'} exigence {exige:,.0f} € HT ({regle})"
                   + ('' if ok else " : candidature rejetée en dessous du seuil. Retirer un lot, se grouper ou renoncer.")
-                  + (" Le RC parle de CA pondéré : vérifier la formule de pondération exacte." if al.get('pondere') else '')).replace(',', ' ')
+                  + (" Le RC parle de CA pondéré : vérifier la formule de pondération exacte." if al.get('pondere') and not (w and len(cas) >= 3) else '')).replace(',', ' ')
         point('ca_minimum', "Chiffre d'affaires minimum par lot", 'ok' if ok else 'manquant', BLOQUANT, detail, source=src)
         break
 

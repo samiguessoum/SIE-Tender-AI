@@ -1064,24 +1064,31 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
     if not any(a['titre'].startswith("Chiffre d'affaires minimum") for a in alertes):
         for d in corpus.de_type('RC'):
             for i, page in enumerate(d['pages'], 1):
-                texte = page + ' ' + (d['pages'][i] if i < len(d['pages']) else '')
+                texte = ' '.join(d['pages'][i - 1:i + 3])   # le tableau des seuils peut continuer sur les pages suivantes
                 k = re.search(r"(?:capacit[ée] financi[èe]re|CA minimum|chiffres? d'affaires)[^.]{0,200}?(?:minimum|minimal|requis|sup[ée]rieure?)", texte, re.I)
                 if not k:
                     continue
-                seuils = re.findall(r"Lot\s*n?[°o]?\s*0?(\d{1,2})\s*:?\s*([\d  .]{3,}\d)\s*(?:€|euros)\s*H\.?\s*T", texte[k.start():k.start() + 1500], re.I)
+                seuils = re.findall(r"Lot\s*n?[°o]?\s*0?(\d{1,2})\s*:?\s*([\d  .]{3,}\d)\s*(?:€|euros)\s*H\.?\s*T", texte[k.start():k.start() + 20000], re.I)
+                seuils = list(dict(seuils).items())     # un seuil par lot
                 if len(seuils) >= 2:
-                    pondere = bool(re.search(r"pond[ée]r", texte[k.start():k.start() + 2500], re.I))
+                    pondere = bool(re.search(r"pond[ée]r", texte[k.start():k.start() + 9000], re.I))
+                    # « Année n-1 : 50% - Année n-2 : 30% - Année n-3 : 20% »
+                    poids = {int(n): int(v) for n, v in re.findall(r"ann[ée]e\s*n\s*-\s*([123])\s*:?\s*(\d{1,3})\s*%", texte[k.start():k.start() + 9000], re.I)}
                     cumul = bool(re.search(r"plusieurs lots[^.]{0,200}(?:cumul|total)", texte, re.I))
                     alertes.append({'categorie': 'Administratif', 'priorite': 'haute', 'titre': "Chiffre d'affaires minimum exigé par lot",
                                     'detail': ' ; '.join(f"lot {l} : {re.sub(r'[  .]', ' ', v).strip()} € HT" for l, v in seuils)
-                                              + (' — CA pondérés sur 3 exercices' if pondere else '')
+                                              + ((' — CA pondérés sur 3 exercices (' + ' / '.join(f"n-{n} : {poids[n]} %" for n in (1, 2, 3)) + ')')
+                                                 if set(poids) == {1, 2, 3} else ' — CA pondérés sur 3 exercices' if pondere else '')
                                               + (' — seuils CUMULÉS si plusieurs lots' if cumul else '')
                                               + ' — candidature rejetée en dessous du seuil.',
                                     'source': d['relpath'], 'page': i, 'lots': [l for l, _ in seuils],
-                                    'seuils': {l: int(re.sub(r'\D', '', v)) for l, v in seuils}, 'pondere': pondere, 'cumul': cumul})
-                    break
-            if any(a['titre'].startswith("Chiffre d'affaires minimum") for a in alertes):
-                break
+                                    'seuils': {l: int(re.sub(r'\D', '', v)) for l, v in seuils}, 'pondere': pondere, 'cumul': cumul,
+                                    'ponderation': [poids[n] for n in (1, 2, 3)] if set(poids) == {1, 2, 3} else None})
+        # Plusieurs pages peuvent amorcer le même tableau : on garde la lecture la plus complète
+        ca = [x for x in alertes if x['titre'].startswith("Chiffre d'affaires minimum")]
+        if len(ca) > 1:
+            garde = max(ca, key=lambda x: (len(x.get('seuils') or {}), bool(x.get('ponderation'))))
+            alertes[:] = [x for x in alertes if x is garde or x not in ca]
     r = corpus.chercher(r"(?:nombre maximal de lots(?: pouvant être attribués au même soumissionnaire)?(?: est fix[ée] à)?)\s*:?\s*(\d+)", RC)
     if r:
         alertes.append({'categorie': 'Administratif', 'priorite': 'moyenne', 'titre': f'Au plus {r[0]} lot(s) par candidat',

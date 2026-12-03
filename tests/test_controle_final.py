@@ -124,3 +124,13 @@ def test_chiffre_d_affaires_minimum_par_lot():
     assert p['niveau'] == 'bloquant' and p['statut'] == 'manquant'
     assert ca_point(FICHE, [3_600_000, 3_600_000, 3_600_000])['statut'] == 'ok'
     assert ca_point(deux_lots, [3_600_000, 3_600_000, 3_600_000])['statut'] == 'manquant'   # cumul 3,9 M€
+
+
+def test_chiffre_d_affaires_pondere_selon_le_rc():
+    # Pondération lue dans le RC (n-1 : 50 %, n-2 : 30 %, n-3 : 20 %) : somme des CA pondérés
+    an = {**ANALYSE, 'alertes': [{'titre': "Chiffre d'affaires minimum exigé par lot", 'detail': '', 'seuils': {'3': 3_500_000},
+                                  'pondere': True, 'cumul': False, 'ponderation': [50, 30, 20], 'source': 'RC.pdf', 'page': 9}]}
+    r = C.controler(analyse=an, deposes=depose('DC1.pdf'), alertes=[], fiche=FICHE, dpgf=DPGF_OK, derogations={},
+                    maintenant=AVANT, ca_entreprise=[4_000_000, 3_000_000, 2_000_000])   # 2,0 + 0,9 + 0,4 = 3,3 M€
+    p = next(p for p in r['points'] if p['titre'].startswith("Chiffre d'affaires minimum"))
+    assert p['statut'] == 'manquant' and '3 300 000' in p['detail'] and '50 %' in p['detail']
