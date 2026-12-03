@@ -180,7 +180,7 @@ function pfAffaires(){
 
 // ---------------------------------------------------------------------------------------------- pièces du DCE
 const PF_ORDRE_PIECES=['QR','RC','RC_ANNEXE','CCAP','CRT','AE','CCTC','CCTP','DPGF','PLANNING','ATTESTATION_VISITE','FORMULAIRE','PGC','NOTICE','DIAGNOSTIC','AUTRE','PLAN','ARCHIVE'];
-const PF_PIECES_REPLIEES=['PLAN','ARCHIVE','DIAGNOSTIC','NOTICE','AUTRE','FORMULAIRE','PGC'];
+const PF_PIECES_REPLIEES=['PLAN','ARCHIVE','IGNORE','DIAGNOSTIC','NOTICE','AUTRE','FORMULAIRE','PGC'];
 // Pièces attendues dans un DCE de travaux, vérifiées pour les lots retenus dans la fiche
 function pfPiecesAttendues(an,id){
  if(!an||!an.inventaire)return '';
@@ -229,14 +229,19 @@ function pfDce(){
  if(!sieAnalyses[id]&&fichiers.length){sieAnalyses[id]={chargement:true};sieLoadAnalyse(id).then(()=>{if(state.view==='dce'&&sieCurrentId()===id)render()})}
  const types={};((an&&an.inventaire)||[]).forEach(x=>types[x.relpath]=x);
  const groupes={};
- for(const f of fichiers){const t=types[f.relpath];const g=t?t.type_libelle:(f.relpath.includes('/')?f.relpath.split('/').slice(-2,-1)[0]:'Racine');(groupes[g]=groupes[g]||[]).push({f,t})}
+ // Doublons, anciennes versions et fichiers techniques : masqués par défaut, mais jamais supprimés
+ const masque=t=>t&&(t.doublon_de||t.ancienne_version||t.type==='IGNORE');
+ const nbMasques={doublons:0,versions:0,techniques:0};
+ for(const f of fichiers){const t=types[f.relpath];if(t){if(t.type==='IGNORE')nbMasques.techniques++;else if(t.doublon_de)nbMasques.doublons++;else if(t.ancienne_version)nbMasques.versions++}}
+ const voirTout=!!state.pfDceTout;
+ for(const f of fichiers){const t=types[f.relpath];if(!voirTout&&masque(t))continue;const g=t?t.type_libelle:(f.relpath.includes('/')?f.relpath.split('/').slice(-2,-1)[0]:'Racine');(groupes[g]=groupes[g]||[]).push({f,t})}
  // Ordre de lecture : pièces écrites d'abord (Q/R, RC, CCAP…), puis notices, diagnostics et plans, ouverts seulement à la demande
  const rang=arr=>{const t=arr[0].t&&arr[0].t.type;const i=PF_ORDRE_PIECES.indexOf(t);return i<0?(t?50:100):i};
  const ordre=Object.entries(groupes).sort((a,b)=>rang(a[1])-rang(b[1])||a[0].localeCompare(b[0],'fr'));
  ordre.forEach(([,arr])=>arr.sort((x,y)=>String((x.t&&x.t.lot)||'zz').localeCompare(String((y.t&&y.t.lot)||'zz'),'fr',{numeric:true})||x.f.relpath.localeCompare(y.f.relpath,'fr',{numeric:true})));
  const ouvert=arr=>{const t=arr[0].t&&arr[0].t.type;return t&&!PF_PIECES_REPLIEES.includes(t)&&arr.length<=20};
  const total=fichiers.reduce((s,f)=>s+f.size,0);
- const liste=ordre.map(([g,arr])=>`<details class="pf-section" data-type="${(arr[0].t&&arr[0].t.type)||''}" ${ouvert(arr)?'open':''}><summary>${esc(g)} <span class="badge gray">${arr.length}</span></summary><div class="pf-files">${arr.map(({f,t})=>pfLigneFichier(f,id,{lot:t&&t.lot,lu:t&&t.lu,deduit:t&&t.lot_deduit})).join('')}</div></details>`).join('');
+ const liste=ordre.map(([g,arr])=>`<details class="pf-section" data-type="${(arr[0].t&&arr[0].t.type)||''}" ${ouvert(arr)?'open':''}><summary>${esc(g)} <span class="badge gray">${arr.length}</span></summary><div class="pf-files">${arr.map(({f,t})=>pfLigneFichier(f,id,{lot:t&&t.lot,lu:t&&t.lu,deduit:t&&t.lot_deduit,etiquette:t&&(t.doublon_de?'Doublon':t.ancienne_version?'Ancienne version':''),info:t&&(t.doublon_de?'Copie identique de '+t.doublon_de:t.ancienne_version?'Remplacée par '+t.ancienne_version:'')})).join('')}</div></details>`).join('');
  const zipEnCours=typeof pfOccupe!=='undefined'&&pfOccupe.zip?`<div class="callout pf-busy"><span class="pf-spin"></span> ${esc(pfOccupe.zip)}</div>`:'';
  const zipsRestants=fichiers.filter(f=>/\.zip$/i.test(f.relpath)).length;
  return zipEnCours+(zipsRestants&&!zipEnCours?`<div class="callout">${zipsRestants} archive(s) ZIP à ouvrir. <button class="btn sm primary" onclick="pfExtraireZips(['dce'])">Extraire les archives</button></div>`:'')+pfTete('Pièces du DCE','Importez le dossier de consultation tel que reçu (dossier complet, sous-dossiers compris). Les fichiers restent sur le serveur SIE.',fichiers.length?`<button class="btn primary" onclick="go('analyse')">Analyser le DCE →</button>`:'')
@@ -244,14 +249,14 @@ function pfDce(){
   <div class="pf-inline"><label class="btn primary" style="cursor:pointer">⇧ Choisir un dossier complet<input type="file" webkitdirectory multiple style="display:none" onchange="dceChoose(this.files)"></label><label class="btn" style="cursor:pointer">⇧ Choisir des fichiers<input type="file" multiple style="display:none" onchange="dceChoose(this.files)"></label></div>
   ${pend.length?`<div class="callout" style="margin-top:12px"><b>${pend.length} fichier(s) sélectionné(s)</b> · ${sieNiceSize(pend.reduce((s,f)=>s+f.size,0))}<div class="two-btns" style="margin-top:8px"><button class="btn primary" ${state.dceBusy?'disabled':''} onclick="dceConfirm()">${state.dceBusy?'Import en cours…':'Importer sur le serveur'}</button><button class="btn" onclick="state.dcePending=[];siePendingFiles=[];render()">Annuler</button></div></div>`:''}
  </div></section>${typeof pfImportServeurCarte==='function'?pfImportServeurCarte('dce'):''}
- ${pfPiecesAttendues(an,id)}<section class="card sectiongap"><div class="card-head"><div><h3>DCE de la consultation</h3><small>${fichiers.length} fichier(s) · ${sieNiceSize(total)}${an?' · classés par type de pièce':' · lancez l’analyse pour classer les pièces'}</small></div></div><div class="card-body">${liste||'<p class="small">Aucune pièce importée.</p>'}</div></section>`;
+ ${pfPiecesAttendues(an,id)}<section class="card sectiongap"><div class="card-head"><div><h3>DCE de la consultation</h3><small>${fichiers.length} fichier(s) · ${sieNiceSize(total)}${an?' · classés par type de pièce':' · lancez l’analyse pour classer les pièces'}</small></div></div>${(()=>{const n=nbMasques.doublons+nbMasques.versions+nbMasques.techniques;if(!n)return '';const p=[nbMasques.doublons&&nbMasques.doublons+' doublon(s)',nbMasques.versions&&nbMasques.versions+' ancienne(s) version(s)',nbMasques.techniques&&nbMasques.techniques+' fichier(s) technique(s)'].filter(Boolean).join(', ');return `<div class="pf-masques">${voirTout?'Tous les fichiers sont affichés, y compris '+p+'.':p+' masqué(s).'} <button class="btn sm ghost" onclick="state.pfDceTout=${!voirTout};render()">${voirTout?'Masquer':'Afficher'}</button></div>`})()}<div class="card-body">${liste||'<p class="small">Aucune pièce importée.</p>'}</div></section>`;
 }
 
 // Ligne de fichier commune : icône, nom lisible, détails, actions alignées à droite.
 function pfIcone(n){const e=String(n).split('.').pop().toLowerCase();return {pdf:'PDF',doc:'DOC',docx:'DOC',xls:'XLS',xlsx:'XLS',xlsm:'XLS',csv:'CSV',png:'IMG',jpg:'IMG',jpeg:'IMG',dwg:'DWG',zip:'ZIP',txt:'TXT',md:'TXT'}[e]||'FIC'}
 function pfLigneFichier(f,consultation,o={}){
  const nom=String(f.relpath||f.filename||'').split('/').pop(),dossier=String(f.relpath||'').split('/').slice(0,-1).join(' / ');
- return `<div class="pf-filerow"><span class="pf-ext ${pfIcone(nom).toLowerCase()}">${pfIcone(nom)}</span><div class="pf-filename"><b title="${esc(f.relpath||nom)}">${esc(nom)}</b><small>${sieNiceSize(f.size||0)}${o.lu?' · lu par l’analyse':''}${dossier&&o.dossier!==false?' · '+esc(dossier):''}</small></div>${o.lot?`<span class="badge ${o.deduit?'gray':'blue'}" title="${o.deduit?'Lot déduit du dossier ou du corps d’état : à vérifier':'Lot indiqué dans le nom du fichier'}">Lot ${esc(o.lot)}${o.deduit?' ?':''}</span>`:''}<a class="btn sm" target="_blank" href="/api/files/${encodeURIComponent(consultation)}/${f.id}/download">Ouvrir</a><button class="btn sm ghost" title="Supprimer" onclick="${o.suppr||`sieDeleteFile(${f.id})`}">✕</button></div>`;
+ return `<div class="pf-filerow"><span class="pf-ext ${pfIcone(nom).toLowerCase()}">${pfIcone(nom)}</span><div class="pf-filename"><b title="${esc(f.relpath||nom)}">${esc(nom)}</b><small>${sieNiceSize(f.size||0)}${o.lu?' · lu par l’analyse':''}${dossier&&o.dossier!==false?' · '+esc(dossier):''}</small></div>${o.etiquette?`<span class="badge amber" title="${pfAttr(o.info||'')}">${esc(o.etiquette)}</span>`:''}${o.lot?`<span class="badge ${o.deduit?'gray':'blue'}" title="${o.deduit?'Lot déduit du dossier ou du corps d’état : à vérifier':'Lot indiqué dans le nom du fichier'}">Lot ${esc(o.lot)}${o.deduit?' ?':''}</span>`:''}<a class="btn sm" target="_blank" href="/api/files/${encodeURIComponent(consultation)}/${f.id}/download">Ouvrir</a><button class="btn sm ghost" title="Supprimer" onclick="${o.suppr||`sieDeleteFile(${f.id})`}">✕</button></div>`;
 }
 sieFileRows=function(category){const files=sieFiles().filter(f=>!category||f.category===category);return files.length?`<div class="pf-files">${files.map(f=>pfLigneFichier(f,f.consultation||sieCurrentId())).join('')}</div>`:'<p class="muted">Aucun fichier.</p>'};
 

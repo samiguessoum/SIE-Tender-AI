@@ -95,12 +95,13 @@ TYPES = {
     'DIAGNOSTIC': (14, 'Diagnostic / rapport'),
     'NOTICE': (14, 'Notices et notes techniques'),
     'AUTRE': (15, 'Autre pièce'),
+    'IGNORE': (30, 'Fichier technique (ignoré)'),
     'PLAN': (20, 'Plan / visuel'),
     'ARCHIVE': (21, 'Archive ZIP'),
 }
 
 TEXTE_LISIBLE = {'.pdf', '.docx', '.doc', '.rtf', '.xlsx', '.xlsm', '.xls', '.txt', '.md', '.csv'}
-NON_LUS = {'PLAN', 'ARCHIVE', 'DIAGNOSTIC', 'FORMULAIRE', 'RC_ANNEXE'}
+NON_LUS = {'PLAN', 'ARCHIVE', 'DIAGNOSTIC', 'FORMULAIRE', 'RC_ANNEXE', 'IGNORE'}
 
 
 def detecter_lot(chemin: str) -> str | None:
@@ -126,6 +127,10 @@ def classer(chemin: str) -> str:
     ext = '.' + nom.rsplit('.', 1)[-1] if '.' in nom else ''
     if ext == '.zip':
         return 'ARCHIVE'
+    # Fichiers de travail des logiciels (AutoCAD, Windows, macOS, Office) : aucune valeur pour la réponse
+    if ext in ('.log', '.ctb', '.stb', '.pc3', '.pmp', '.bak', '.tmp', '.dwl', '.dwl2', '.lck', '.ini', '.db', '.ds_store', '.plt', '.err') \
+            or nom.startswith(('~$', '._', '.')) or nom in ('thumbs.db', 'desktop.ini'):
+        return 'IGNORE'
     if ext in ('.png', '.jpg', '.jpeg', '.dwg', '.dxf', '.ifc', '.tif', '.tiff', '.gif'):
         return 'PLAN'
     if 'question' in nom and 'reponse' in nom:
@@ -210,6 +215,22 @@ def _mots_metier(t: str) -> set:
             if len(x) >= 3 and x not in _MOTS_VIDES or x in ('go', 'pb'):
                 mots.add(x[:-1] if len(x) > 4 and x.endswith(('s', 'x')) else x)
     return mots
+
+
+def cle_version(chemin: str):
+    """(nom de base, rang) d'une pièce : « RC modifie bis.pdf » et « RC.pdf » ont la même base, le rang dit laquelle est la plus récente."""
+    nom = sans_accents(chemin.rsplit('/', 1)[-1]).lower()
+    nom = nom.rsplit('.', 1)[0] if '.' in nom else nom
+    nom = nom.replace('_', ' ')
+    modif = 2 if re.search(r'\b(?:bis|ter)\b', nom) else 1 if re.search(r'\bmodifie?e?s?\b|\bmaj\b|\brectifi', nom) else 0
+    v = re.search(r'(?:\bv|version\s*)(\d+)(?:[.,](\d+))?\b', nom)
+    ind = re.search(r'\bind(?:ice)?\.?\s*([a-z])\b', nom)
+    d = re.search(r'(20\d{2})[- .]?(\d{2})[- .]?(\d{2})', nom)
+    rang = (modif, int(v.group(1)) if v else 0, int(v.group(2) or 0) if v else 0, ind.group(1) if ind else '', d.group(0).replace(' ', '').replace('-', '').replace('.', '') if d else '')
+    base = re.sub(r'(?:\bv|version\s*)\d+(?:[.,]\d+)?\b|\bind(?:ice)?\.?\s*[a-z]\b|\bmodifie?e?s?\b|\bmaj\b|\bbis\b|\bter\b|'
+                  r'(20\d{2})[- .]?\d{2}[- .]?\d{2}|\(\d+\)|\bcopie\b|\bcopy\b', ' ', nom)
+    base = re.sub(r'[^a-z0-9]+', ' ', base).strip()
+    return base, rang
 
 
 def lot_par_corps_etat(chemin: str, lots: list) -> str | None:
@@ -507,6 +528,21 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
                 e['doublon_de'] = vus_sha[d['sha256']]
             else:
                 vus_sha[d['sha256']] = d['relpath']
+
+    # Anciennes versions : même pièce (même type, même nom de base), rang plus faible qu'une autre
+    familles = {}
+    for e in inventaire:
+        if e['type'] != 'IGNORE' and not e.get('doublon_de'):
+            base, rang = cle_version(e['relpath'])
+            if base:
+                familles.setdefault((e['type'], base, e['lot'], Path(e['relpath']).suffix.lower()), []).append((rang, e))
+    for membres in familles.values():
+        if len(membres) > 1 and len({r for r, _ in membres}) > 1:
+            haut = max(r for r, _ in membres)
+            recente = next(e for r, e in membres if r == haut)
+            for r, e in membres:
+                if r < haut:
+                    e['ancienne_version'] = recente['relpath']
 
     # Lecture dans l'ordre de priorité ; plans, archives et diagnostics ne servent pas à la fiche.
     def version(chemin):
@@ -1159,7 +1195,9 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
         'synthese': {'documents': len(inventaire), 'documents_lus': sum(1 for e in inventaire if e.get('lu')),
                      'par_type': par_type, 'champs_extraits': trouves, 'champs_a_verifier': manquants,
                      'questions_reponses': len(qr_items), 'alertes': len(alertes),
-                     'doublons': sum(1 for e in inventaire if e.get('doublon_de'))},
+                     'doublons': sum(1 for e in inventaire if e.get('doublon_de')),
+                     'anciennes_versions': sum(1 for e in inventaire if e.get('ancienne_version')),
+                     'fichiers_ignores': sum(1 for e in inventaire if e['type'] == 'IGNORE')},
         'avertissement': "Extraction par règles, sans IA. Chaque valeur porte sa source : la vérifier dans la pièce avant "
                          "de l'utiliser. Une valeur « À vérifier » n'a pas été trouvée et doit être saisie à la main.",
     }

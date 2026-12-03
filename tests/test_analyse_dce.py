@@ -387,3 +387,14 @@ def test_classement_par_dossiers_et_lot_par_corps_d_etat():
     assert A.lot_par_corps_etat('Plans lots techniques/04_Electricité CFO Cfa Sureté SSI GTB/plan.pdf', lots) == '6'
     assert A.lot_par_corps_etat('Plans lots techniques/03_Plomberies sanitaires/Plan R+1.pdf', lots) == '7'
     assert A.lot_par_corps_etat('DCE Milton/PE/Admin/plan.pdf', lots) is None      # « Milton » est dans deux intitulés
+
+
+def test_versions_et_fichiers_techniques():
+    assert A.classer('DCE/PG/SPK/plot.log') == 'IGNORE' and A.classer('DCE/Plans/GaAP_000-CTB-001.ctb') == 'IGNORE'
+    assert A.classer('DCE/~$CCTP lot 5.docx') == 'IGNORE'
+    b1, r1 = A.cle_version('DCE/P2539-A00-DRH-RC.pdf')
+    b2, r2 = A.cle_version('DCE/P2539-A00-DRH-RC modifie bis.pdf')
+    b3, r3 = A.cle_version('DCE/P2539-A00-DRH-RC modifie.pdf')
+    assert b1 == b2 == b3 and r1 < r3 < r2
+    assert A.cle_version('Reglement de consultation.pdf')[1] < A.cle_version('Reglement de consultation v2.pdf')[1]
+    assert A.cle_version('p_2026-01-30_cctp_lot_03.pdf')[0] == A.cle_version('p_2026-02-12_cctp_lot_03.pdf')[0]
