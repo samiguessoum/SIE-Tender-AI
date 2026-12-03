@@ -757,6 +757,24 @@ def analyse_documents(consultation: str):
             'alertes':_alertes(consultation),'notice':resultat['avertissement']}
 
 
+@app.get('/api/analyses/resume')
+def analyses_resume():
+    # Pour le tableau de bord et la barre de consultation : date limite et acheteur de chaque consultation analysée
+    # (valeurs corrigées à la main comprises), sans charger toute l'analyse.
+    with db() as cx:
+        rows = cx.execute('SELECT consultation, resultat FROM analyses WHERE id IN (SELECT MAX(id) FROM analyses GROUP BY consultation)').fetchall()
+    sortie = {}
+    for r in rows:
+        f = analyse_dce.appliquer_champs(json.loads(r['resultat']), _champs(r['consultation']))['fiche']
+        ok = lambda k: (f.get(k) or {}).get('statut') == 'extrait'
+        sortie[r['consultation']] = {
+            'date_limite': f['date_limite']['valeur'] if ok('date_limite') else None,
+            'date_limite_iso': (f.get('date_limite') or {}).get('iso') if ok('date_limite') else None,
+            'acheteur': f['acheteur']['valeur'] if ok('acheteur') else None,
+            'objet': f['objet']['valeur'] if ok('objet') else None}
+    return {'consultations': sortie}
+
+
 @app.get('/api/analyse/{consultation}')
 def analyse_derniere(consultation: str):
     safe_id(consultation)

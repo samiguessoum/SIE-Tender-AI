@@ -105,7 +105,7 @@ if(!SIE_CHAMPS.some(([k])=>k==='memoire_pages'))SIE_CHAMPS.push(['memoire_pages'
 let pfAnaOnglet='synthese',pfAlerteFiltre='ouvertes';
 async function pfAnalyser(){
  if(pfOccupe.analyse)return;pfOccupe.analyse=true;render();
- try{await sieScanDce()}finally{pfOccupe.analyse=false;delete pfResume[sieCurrentId()];render()}
+ try{await sieScanDce()}finally{pfOccupe.analyse=false;delete pfResume[sieCurrentId()];pfSyncFiche(sieCurrentId());pfAnaResumeRecharger();render()}
 }
 // Unité d'un sous-critère : celle du critère si les sous-critères s'additionnent au critère, sinon « % du critère »
 function pfUniteSous(c,x){if(x.unite)return x.unite==='%'?'% du critère':x.unite;const t=(c.sous_criteres||[]).reduce((a,y)=>a+(Number(y.poids)||0),0);
@@ -130,7 +130,7 @@ async function pfChampEnregistrer(k,valeur,verifie){
   const fi=r.fiche_interface||{},fd=ficheData();
   for(const cle of PF_CHAMP_FICHE[k]||[])if(fi[cle]!==undefined&&fi[cle]!=='')fd[cle]=fi[cle];
   if(k==='visite'&&fi.visiteObligatoire)fd.visiteObligatoire=fd.visiteCondition=fi.visiteObligatoire;
-  sieQueueSave();
+  sieQueueSave();pfAnaResumeRecharger();
  }catch(e){alert('Enregistrement impossible : '+e.message)}
  render();
 }
@@ -273,6 +273,29 @@ function pfLotRetenu(id,an,al,qr){
 async function pfStatutAlerte(aid,statut){await sieAlerteStatut(aid,statut);delete pfResume[sieCurrentId()];render()}
 
 // ---------------------------------------------------------------------------------------------- fiche & GO / NO GO
+// La fiche reprend l'analyse (seule source, corrigée et validée dans « Analyse du DCE ») : plus de double saisie
+const PF_FICHE_DEPUIS={reference:'reference',objet:'objet',intitule:'objet',lieu:'lieu',dateLimite:'date_limite',questions:'date_limite_questions',acheteur:'acheteur',moe:'moe',architecte:'architecte',sps:'sps',ssi:'ssi',contact:'contact'};
+function pfSyncFiche(id){
+ const a=sieAnalyses[id];if(!a||!a.fiche_interface)return;
+ const fi=a.fiche_interface,f=state.fiches[id]||(state.fiches[id]=ficheData());let maj=false;
+ for(const k of [...Object.keys(PF_FICHE_DEPUIS),'visiteDate','visiteObligatoire','ficheVisite','visiteRdv','visiteContact'])
+  if(fi[k]!==undefined&&fi[k]!==''&&fi[k]!=='verifier'&&f[k]!==fi[k]){f[k]=fi[k];maj=true}
+ // lots : la liste vient de l'analyse ; les cases « retenu » déjà cochées sont conservées
+ const code=l=>String(l.code||String(l.numero||'').replace(/^\D+/,'')).replace(/^0+(?=\d)/,'');
+ const src=(((a.analyse||{}).fiche||{}).lots||{}).valeur||[];
+ if(src.length){const coches=new Set((f.lots||[]).filter(l=>l.retenu).map(code));
+  const nv=src.map(l=>({numero:l.numero,intitule:l.sous_lots&&l.sous_lots.length?l.sous_lots.map(x=>x.numero+' '+x.intitule).join(' / '):l.intitule,code:code(l),retenu:coches.has(code(l))}));
+  if(JSON.stringify(nv)!==JSON.stringify(f.lots)){f.lots=nv;maj=true}}
+ if(maj)sieQueueSave();
+}
+function pfFicheLu(cle,label){
+ const id=sieCurrentId(),an=(sieAnalyses[id]||{}).analyse;
+ if(!an){const k=Object.keys(PF_FICHE_DEPUIS).find(x=>PF_FICHE_DEPUIS[x]===cle)||cle;return pfFicheChamp(k,label)}
+ const c=(an.fiche||{})[cle]||{},ok=c.statut==='extrait';
+ let v=c.valeur;if(cle==='visite'&&ok)v=(v==='oui'?'Obligatoire':'Non obligatoire')+(c.creneaux&&c.creneaux.length?' — '+c.creneaux.join(' ; '):'');
+ const etat=(c.verifie?'<span class="badge green">Vérifié</span>':'')+(c.corrige?`<span class="badge blue">${c.saisie?'Saisi':'Corrigé'}</span>`:'');
+ return `<div class="pf-f pf-lu"><span>${label}</span><div class="pf-lu-v">${ok?`${esc(v)} ${etat} ${c.saisie?'':sieSrc(c)}`:`<span class="badge amber">Non trouvé</span> <button class="pf-lienbtn" onclick="pfAnaEdit='${cle}';pfAnaOnglet='synthese';go('analyse')">Compléter dans l’analyse ＋</button>`}</div></div>`;
+}
 function pfFicheChamp(k,label,opts={}){
  const f=ficheData(),src=((sieAnalyses[sieCurrentId()]||{}).fiche_interface)||{};
  const v=f[k]??'',auto=v&&src[k]&&String(src[k])===String(v);
@@ -287,23 +310,24 @@ function pfFicheCompteur(){const f=ficheData(),n=PF_FICHE_CHAMPS.filter(k=>Strin
 function pfDecider(d){const f=ficheData();if(d!=='GO'&&f.lots.some(l=>l.retenu)&&!confirm('Les lots cochés seront décochés. Continuer ?'))return;f.decision=d;if(d!=='GO')f.lots.forEach(l=>l.retenu=false);f.decisionDate=d?new Date().toLocaleDateString('fr-FR'):'';sieQueueSave();render()}
 function pfFicheV2(){
  const id=sieCurrentId(),f=ficheData(),a=sieAnalyses[id];
- if(!a){sieAnalyses[id]={chargement:true};sieLoadAnalyse(id).then(()=>{if(state.view==='fiche')render()})}
+ if(!a){sieAnalyses[id]={chargement:true};sieLoadAnalyse(id).then(()=>{pfSyncFiche(id);if(state.view==='fiche')render()})}
+ else pfSyncFiche(id);
  const go=f.decision==='GO',nb=PF_FICHE_CHAMPS.filter(k=>String(f[k]||'').trim()).length;
  const vis=(sieSettings.visitors||[]).filter(v=>v.status!=='Inactif');
- const actions=`${a&&a.fiche_interface?`<button class="btn" onclick="siePrefillFiche()">⌕ Pré-remplir depuis l’analyse</button>`:''}<button class="btn primary" onclick="fichePrint()">📄 Imprimer / PDF</button>`;
+ const actions=`${a&&a.fiche_interface?`<button class="btn" onclick="go('analyse')">Vérifier dans l’analyse →</button>`:''}<button class="btn primary" onclick="fichePrint()">📄 Imprimer / PDF</button>`;
  const decision=`<section class="card pf-card pf-decision ${go?'go':f.decision==='NO GO'?'nogo':''}"><div class="card-body"><div><h3>Décision de la direction</h3><small>${f.decision?`Décision ${esc(f.decision)}${f.decisionDate?' du '+esc(f.decisionDate):''}.`:'Aucune décision automatique : la direction tranche après lecture de la fiche.'}</small></div>
   <div class="pf-seg lg">${[['GO','GO — répondre'],['NO GO','NO GO'],['','En attente']].map(([d,l])=>`<button class="${(f.decision||'')===d?'on':''} ${d==='GO'?'g':d?'r':''}" onclick="pfDecider('${d}')">${l}</button>`).join('')}</div></div></section>`;
  const lots=pfCarte(`Lots du marché (${f.lots.length})`,go?'Cochez les lots auxquels SIE répond. Les autres restent listés pour l’analyse des interfaces.':'La sélection des lots s’ouvre après la décision GO.',`<button class="btn sm" onclick="ficheAddLot()">＋ Lot</button>`,
   f.lots.length?`<div class="table-wrap"><table class="pf-table"><thead><tr><th style="width:70px">Répondre</th><th style="width:130px">N°</th><th>Intitulé exact</th><th></th></tr></thead><tbody>${f.lots.map((l,i)=>`<tr class="${l.retenu?'pf-sel':''}"><td class="center"><input type="checkbox" class="pf-check-lg" ${l.retenu?'checked':''} ${go?'':'disabled'} onchange="ficheLot(${i},'retenu',this.checked);sieQueueSave();render()"></td><td><input class="field" value="${pfAttr(l.numero)}" oninput="ficheLot(${i},'numero',this.value);sieQueueSave()"></td><td><input class="field" style="width:100%" value="${pfAttr(l.intitule)}" oninput="ficheLot(${i},'intitule',this.value);sieQueueSave()"></td><td class="right"><button class="btn sm ghost" title="Retirer" onclick="if(confirm('Retirer ce lot ?')){ficheRemoveLot(${i});sieQueueSave()}">✕</button></td></tr>`).join('')}</tbody></table></div>`
   :pfVide('Aucun lot. Utilisez « Pré-remplir depuis l’analyse » ou ajoutez-les à la main.'));
- return pfTete('Fiche de renseignement & GO / NO GO','Fiche selon le modèle SIE. Les champs marqués DCE ont été repris par l’analyse : vérifiez-les avant décision.',actions)
+ return pfTete('Fiche de renseignement & GO / NO GO','Fiche selon le modèle SIE. Les informations viennent de l’analyse du DCE, où elles se vérifient et se corrigent ; ici on décide.',actions)
  +decision
  +`<div class="pf-split eq"><div>`
- +pfCarte('Identification',`<span id="pf-fiche-n">${nb}/${PF_FICHE_CHAMPS.length}</span> champs renseignés`,'',`<div class="card-body pf-grid1">${pfFicheChamp('intitule','Intitulé de l’appel d’offres')}${pfFicheChamp('reference','Consultation n°')}${pfFicheChamp('objet','Objet du marché',{zone:2})}${pfFicheChamp('lieu','Lieu d’exécution')}</div>`)
- +pfCarte('Acteurs du projet','','',`<div class="card-body pf-grid1">${pfFicheChamp('acheteur','Maître d’ouvrage')}${pfFicheChamp('moe','Maître d’œuvre')}${pfFicheChamp('architecte','Architecte')}${pfFicheChamp('sps','Coordonnateur SPS')}${pfFicheChamp('ssi','Coordonnateur SSI')}</div>`)
+ +pfCarte('Identification','','',`<div class="card-body pf-grid1">${pfFicheLu('reference','Consultation n°')}${pfFicheLu('objet','Objet du marché')}${pfFicheLu('lieu','Lieu d’exécution')}${pfFicheLu('procedure','Procédure')}</div>`)
+ +pfCarte('Acteurs du projet','','',`<div class="card-body pf-grid1">${pfFicheLu('acheteur','Acheteur')}${pfFicheLu('moa','Maître d’ouvrage')}${pfFicheLu('moe','Maître d’œuvre')}${pfFicheLu('architecte','Architecte')}${pfFicheLu('sps','Coordonnateur SPS')}${pfFicheLu('ssi','Coordonnateur SSI')}</div>`)
  +`</div><div>`
- +pfCarte('Dates','','',`<div class="card-body pf-grid1">${pfFicheChamp('dateLimite','Date et heure limites de remise')}${pfFicheChamp('questions','Date limite des questions')}${pfFicheChamp('visiteDate','Dates de visite',{zone:2})}</div>`)
- +pfCarte('Visite de site','','',`<div class="card-body pf-grid1">${pfFicheOuiNon('visiteObligatoire','Visite obligatoire')}${pfFicheOuiNon('ficheVisite','Attestation de visite à joindre')}${pfFicheOuiNon('visiteRdv','Sur rendez-vous')}${pfFicheChamp('visiteContact','Contact pour la visite')}${pfFicheChamp('responsable','Responsable SIE de la visite',{liste:'pf-visiteurs'})}<datalist id="pf-visiteurs">${vis.map(v=>`<option value="${pfAttr(v.name)}">`).join('')}</datalist></div>`)
+ +pfCarte('Dates','','',`<div class="card-body pf-grid1">${pfFicheLu('date_limite','Date et heure limites de remise')}${pfFicheLu('date_limite_questions','Date limite des questions')}${pfFicheLu('delai_execution','Délai d’exécution')}</div>`)
+ +pfCarte('Visite de site','','',`<div class="card-body pf-grid1">${pfFicheLu('visite','Visite')}${pfFicheChamp('responsable','Responsable SIE de la visite',{liste:'pf-visiteurs'})}<datalist id="pf-visiteurs">${vis.map(v=>`<option value="${pfAttr(v.name)}">`).join('')}</datalist></div>`)
  +`</div></div>`
  +lots
  +pfCarte('Commentaires de la direction','','',`<div class="card-body">${pfFicheChamp('commentaire','Observations, conditions de la décision, points à vérifier',{zone:3,large:true})}</div>`);

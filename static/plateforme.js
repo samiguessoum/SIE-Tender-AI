@@ -48,8 +48,18 @@ function pfDate(v){
  if(!v)return null;let m=String(v).match(/^(\d{4})-(\d{2})-(\d{2})/);if(m)return new Date(+m[1],m[2]-1,+m[3]);
  m=String(v).match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);return m?new Date(+m[3],m[2]-1,+m[1]):null;
 }
+// Dates limites et acheteurs lus par l'analyse (valeurs corrigées comprises) : source de vérité pour la remise
+let pfAnaResume=null,pfAnaResumeEnCours=false;
+function pfAnaResumeRecharger(){if(pfAnaResumeEnCours)return;pfAnaResumeEnCours=true;
+ sieJson('/api/analyses/resume').then(r=>{pfAnaResume=r.consultations||{};let maj=false;
+  for(const c of state.newCases||[]){const x=pfAnaResume[c.id];if(!x)continue;
+   if(x.date_limite_iso){const d=x.date_limite_iso.slice(0,10).split('-').reverse().join('/');if(c.deadline!==d){c.deadline=d;maj=true}}
+   if(x.acheteur&&!c.client){c.client=x.acheteur;maj=true}}
+  if(maj)sieQueueSave();render()}).catch(()=>{pfAnaResume={}}).finally(()=>{pfAnaResumeEnCours=false})}
 function pfEcheance(c){
- const d=pfDate(c.deadline||(state.fiches[c.id]||{}).dateLimite);if(!d)return {txt:'À renseigner',j:null};
+ if(pfAnaResume===null)pfAnaResumeRecharger();
+ const x=(pfAnaResume||{})[c.id]||{};
+ const d=pfDate(x.date_limite_iso||c.deadline||(state.fiches[c.id]||{}).dateLimite);if(!d)return {txt:'À renseigner',j:null};
  const j=Math.ceil((d-new Date(new Date().toDateString()))/864e5);
  return {txt:d.toLocaleDateString('fr-FR'),j};
 }
