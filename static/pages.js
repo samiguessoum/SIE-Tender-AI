@@ -107,6 +107,9 @@ async function pfAnalyser(){
  if(pfOccupe.analyse)return;pfOccupe.analyse=true;render();
  try{await sieScanDce()}finally{pfOccupe.analyse=false;delete pfResume[sieCurrentId()];render()}
 }
+// Unité d'un sous-critère : celle du critère si les sous-critères s'additionnent au critère, sinon « % du critère »
+function pfUniteSous(c,x){if(x.unite)return x.unite==='%'?'% du critère':x.unite;const t=(c.sous_criteres||[]).reduce((a,y)=>a+(Number(y.poids)||0),0);
+ if(Math.abs(t-Number(c.poids))<0.01)return c.unite==='%'?'%':(c.unite||'');return t===100?'% du critère':(c.unite==='points'?'points':'')}
 function pfAnalyseV2(){
  const id=sieCurrentId(),a=sieAnalyses[id];
  if(!a){sieAnalyses[id]={chargement:true};sieLoadAnalyse(id).then(()=>{if(state.view==='analyse'&&sieCurrentId()===id)render()})}
@@ -119,24 +122,33 @@ function pfAnalyseV2(){
  const an=a.analyse,f=an.fiche,s=an.synthese,al=a.alertes||[];
  const ouvertes=al.filter(x=>!['Traité','Sans objet'].includes(x.statut));
  const qr=(an.vigilances_qr||[]).filter(v=>v.motifs.length);
- const onglets=[['synthese','Synthèse'],['criteres','Critères & pièces exigées'],['alertes',`Alertes <b class="pf-count-b ${ouvertes.length?'warn':''}">${ouvertes.length}</b>`],['qr',`Questions-réponses <b class="pf-count-b">${qr.length}</b>`],['pieces',`Pièces lues <b class="pf-count-b">${s.documents_lus}/${s.documents}</b>`]];
+ const onglets=[['synthese','Synthèse'],['criteres','Critères & pièces exigées'],['alertes',`Alertes <b class="pf-count-b ${ouvertes.length?'warn':''}">${ouvertes.length}</b>`],['qr',`Questions-réponses <b class="pf-count-b">${qr.length}</b>`],['lot','Lot retenu']];
+ if(pfAnaOnglet==='pieces')pfAnaOnglet='lot';
  const tabs=`<div class="pf-tabs">${onglets.map(([k,l])=>`<button class="${pfAnaOnglet===k?'on':''}" onclick="pfAnaOnglet='${k}';render()">${l}</button>`).join('')}</div>`;
  const date=a.date?new Date(a.date).toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'}):'';
- const bandeau=`<div class="pf-kpis small4"><div class="pf-kpi"><span>Pièces lues</span><b>${s.documents_lus}</b><small>sur ${s.documents} (plans et archives non lus)</small></div><div class="pf-kpi"><span>Informations trouvées</span><b>${s.champs_extraits.length}</b><small>${s.champs_a_verifier.length} à vérifier</small></div><div class="pf-kpi ${ouvertes.length?'warn':''}"><span>Alertes ouvertes</span><b>${ouvertes.length}</b><small>sur ${al.length}</small></div><div class="pf-kpi"><span>Questions-réponses</span><b>${s.questions_reponses}</b><small>${date?'analyse du '+esc(date):''}</small></div></div>`;
+ const bandeau=`<div class="pf-kpis small4"><div class="pf-kpi"><span>Pièces lues</span><b>${s.documents_lus}</b><small>sur ${s.documents} (plans non lus)</small></div><div class="pf-kpi"><span>Informations trouvées</span><b>${s.champs_extraits.length}</b><small>sur ${s.champs_extraits.length+s.champs_a_verifier.length} · ${s.champs_a_verifier.length} non trouvée(s)</small></div><div class="pf-kpi ${ouvertes.length?'warn':''}"><span>Alertes ouvertes</span><b>${ouvertes.length}</b><small>sur ${al.length}</small></div><div class="pf-kpi"><span>Questions-réponses</span><b>${s.questions_reponses}</b><small>${qr.length} à lire${date?' · '+esc(date):''}</small></div></div>`;
  let corps='';
  if(pfAnaOnglet==='synthese'){
-  const lignes=SIE_CHAMPS.map(([k,l])=>{const c=f[k]||{};let v=c.valeur;
+  const lib=Object.fromEntries(SIE_CHAMPS);
+  const valeur=k=>{const c=f[k]||{};let v=c.valeur;
    if(k==='visite'&&c.statut==='extrait')v=(v==='oui'?'Obligatoire':'Non obligatoire')+(c.creneaux&&c.creneaux.length?' — '+c.creneaux.join(' ; '):'')+(c.rendez_vous?' — '+c.rendez_vous:'')+(c.contacts&&c.contacts.length?' — '+c.contacts.join(', '):'');
-   return `<tr><th>${l}</th><td>${c.statut==='extrait'?esc(v):'<span class="badge amber">À vérifier</span>'}${c.historique&&c.historique.length?`<div class="pf-sub muted">Remplace : ${c.historique.map(x=>esc(x.valeur)).join(', ')}</div>`:''}</td><td class="right">${c.statut==='extrait'?sieSrc(c):''}</td></tr>`}).join('');
+   return v};
+  const bloc=(titre,cles)=>{const trouves=cles.filter(k=>(f[k]||{}).statut==='extrait'),manquants=cles.filter(k=>(f[k]||{}).statut!=='extrait'&&lib[k]);
+   const lignes=trouves.map(k=>{const c=f[k];return `<tr><th>${lib[k]||k}</th><td>${esc(valeur(k))}${c.historique&&c.historique.length?`<div class="pf-sub muted">Remplace : ${c.historique.map(x=>esc(x.valeur)).join(', ')}</div>`:''}</td><td class="right">${sieSrc(c)}</td></tr>`}).join('');
+   return `<div class="pf-ana-bloc"><h4>${titre}</h4>${lignes?`<table class="pf-kv">${lignes}</table>`:''}${manquants.length?`<div class="pf-manquants"><span class="badge amber">Non trouvé</span> ${manquants.map(k=>esc(lib[k])).join(' · ')}</div>`:''}</div>`};
+  const blocs=bloc('Identification',['reference','objet','procedure','acheteur','contact','lieu'])
+   +bloc('Calendrier',['date_limite','date_limite_questions','visite','delai_execution'])
+   +bloc('Conditions de l’offre',['validite_offres','forme_prix','variantes','memoire_pages','trame_memoire'])
+   +bloc('Intervenants',['moa','moe','architecte','sps','ssi','controleur_technique','opc']);
   const lots=(f.lots&&f.lots.valeur||[]);
   const retenus=new Set(((state.fiches[id]||{}).lots||[]).filter(l=>l.retenu).map(l=>String(l.numero)));
-  corps=pfCarte('Informations de la consultation','Survolez une source pour voir l’extrait du document.','',`<div class="table-wrap"><table class="pf-kv">${lignes}</table></div>`)
+  corps=pfCarte('Informations de la consultation','Cliquez une source pour ouvrir la pièce à la page citée ; survolez-la pour lire l’extrait.','',`<div class="card-body pf-ana-blocs">${blocs}</div>`)
    +pfCarte(`Lots (${lots.length})`,lots.length?'Cochez les lots auxquels SIE répond dans la fiche GO / NO GO.':'',lots.length?`<button class="btn sm" onclick="go('fiche')">Fiche GO / NO GO →</button>`:'',lots.length?`<div class="table-wrap"><table class="pf-table">${lots.map(l=>`<tr><td class="nowrap"><b>${esc(l.numero)}</b> ${retenus.has(String(l.numero))?'<span class="badge green">Retenu</span>':''}</td><td>${l.sous_lots&&l.sous_lots.length?l.sous_lots.map(x=>esc(x.numero+' '+x.intitule)).join('<br>'):esc(l.intitule)}</td></tr>`).join('')}</table></div>`:pfVide('Aucun lot identifié : marché non alloti ou à vérifier dans le RC.'));
  }else if(pfAnaOnglet==='criteres'){
   const crit=(f.criteres&&f.criteres.valeur||[]);
   const pieces=(f.pieces_exigees&&f.pieces_exigees.valeur||[]);
   const heures=(f.heures_insertion&&f.heures_insertion.valeur||[]);
-  corps=pfCarte('Critères de jugement des offres',f.criteres&&f.criteres.source?sieSrc(f.criteres):'','',crit.length?`<div class="card-body pf-crit">${crit.map(c=>`<div class="pf-crit-l"><div><b>${esc(c.code)}. ${esc(c.libelle)}</b></div><div class="pf-crit-p">${c.poids} ${esc(c.unite||'')}</div></div>${c.sous_criteres.map(x=>`<div class="pf-crit-l sub"><div>${esc(x.code)} ${esc(x.libelle)}</div><div class="pf-crit-p">${x.poids}</div></div>`).join('')}`).join('')}</div>`:pfVide('Critères non trouvés : à vérifier dans le RC.'))
+  corps=pfCarte('Critères de jugement des offres',f.criteres&&f.criteres.source?sieSrc(f.criteres):'','',crit.length?`<div class="card-body pf-crit">${crit.map(c=>`<div class="pf-crit-l"><div><b>${esc(c.code)}. ${esc(c.libelle)}</b></div><div class="pf-crit-p">${c.poids} ${esc(c.unite||'')}</div></div>${c.sous_criteres.map(x=>`<div class="pf-crit-l sub"><div>${esc(x.code)} ${esc(x.libelle)}</div><div class="pf-crit-p">${x.poids} ${esc(pfUniteSous(c,x))}</div></div>`).join('')}`).join('')}</div>`:pfVide('Critères non trouvés : à vérifier dans le RC.'))
    +pfCarte(`Pièces exigées par le RC (${pieces.length})`,'Le contrôle final vérifie leur présence dans le dossier de réponse.','',pieces.length?`<div class="table-wrap"><table class="pf-table"><thead><tr><th>Pièce</th><th>Groupe</th><th></th><th class="right">Source</th></tr></thead>${pieces.map(p=>`<tr><td>${esc(p.piece)}</td><td class="muted">${esc(p.groupe||'')}</td><td>${p.eliminatoire?'<span class="badge red">Éliminatoire</span>':''}${p.obligatoire?'':'<span class="badge gray">Facultatif</span>'}</td><td class="right">${sieSrc(p)}</td></tr>`).join('')}</table></div>`:pfVide('Liste non trouvée : à vérifier dans le RC.'))
    +(heures.length?pfCarte('Clause d’insertion sociale','','',`<div class="card-body">${heures.map(h=>`<span class="pf-pill">${esc(h.element)} : <b>${h.heures} h</b></span>`).join(' ')}</div>`):'');
  }else if(pfAnaOnglet==='alertes'){
@@ -148,10 +160,36 @@ function pfAnalyseV2(){
   const tri=[...qr].sort((x,y)=>(y.lots.some(l=>retenus.has(l))?1:0)-(x.lots.some(l=>retenus.has(l))?1:0));
   corps=pfCarte('Questions-réponses porteuses d’exigences','Les réponses de l’acheteur modifient le DCE. Celles qui citent un lot retenu sont en tête et surlignées.','',tri.length?`<div class="card-body">${tri.map(v=>{const cible=v.lots.some(l=>retenus.has(l));return `<div class="pf-qr ${cible?'cible':''}"><div><b>Q/R n°${v.question}</b> ${v.motifs.map(m=>`<span class="badge gray">${esc(m)}</span>`).join(' ')} ${v.lots.length?`<span class="badge ${cible?'amber':'blue'}">lot(s) ${esc(v.lots.join(', '))}</span>`:''} ${sieSrc(v)}</div><div class="pf-sub">${esc(v.texte)}</div></div>`}).join('')}</div>`:pfVide('Aucune question-réponse porteuse d’exigence.'));
  }else{
-  const inv=an.inventaire||[];const groupes={};inv.forEach(x=>{(groupes[x.type_libelle]=groupes[x.type_libelle]||[]).push(x)});
-  corps=pfCarte('Pièces du DCE par type','Les pièces marquées « lue » ont été exploitées par l’analyse.','',`<div class="card-body">${Object.entries(groupes).sort((a,b)=>b[1].length-a[1].length).map(([g,arr])=>`<details class="pf-section"><summary>${esc(g)} <span class="badge gray">${arr.length}</span> ${arr.some(x=>x.lu)?`<span class="badge green">${arr.filter(x=>x.lu).length} lue(s)</span>`:''}</summary>${arr.map(x=>`<div class="pf-file"><span>${esc(x.relpath.split('/').pop())}</span>${x.lot?`<span class="badge blue">Lot ${esc(x.lot)}</span>`:''}${x.lu?'<span class="badge green">lue</span>':''}</div>`).join('')}</details>`).join('')}</div>`);
+  corps=pfLotRetenu(id,an,al,qr);
  }
  return tete+bandeau+tabs+corps+`<p class="pf-note">${esc(an.avertissement||'')}</p>`;
+}
+// Onglet « Lot retenu » : tout ce que le DCE dit du ou des lots auxquels SIE répond
+function pfLotRetenu(id,an,al,qr){
+ const f=an.fiche,lots=(f.lots&&f.lots.valeur)||[];
+ const code=l=>String(l.code||String(l.numero||'').replace(/^\D+/,'')).replace(/^0+(?=\d)/,'');
+ const retenus=((state.fiches[id]||{}).lots||[]).filter(l=>l.retenu).map(code);
+ if(!lots.length)return pfCarte('Lot retenu','','',pfVide('Aucun lot identifié dans le RC : le marché n’est peut-être pas alloti.'));
+ if(!retenus.length)return pfCarte('Lot retenu','','',pfVide('Aucun lot coché. Indiquez dans la fiche les lots auxquels SIE répond pour voir ici leurs pièces, seuils et questions-réponses.',`<button class="btn primary" onclick="go('fiche')">Fiche & GO / NO GO →</button>`));
+ const inv=(an.inventaire||[]).filter(x=>!x.doublon_de&&!x.ancienne_version&&x.type!=='IGNORE');
+ const ca=al.find(x=>/^Chiffre d.affaires minimum/.test(x.titre));
+ const caSeuils=((an.alertes||[]).find(x=>x.seuils)||{}).seuils||{};
+ const fichier=x=>{const fi=pfFichierParSource(x.relpath);return fi?`<a class="pf-lien" target="_blank" rel="noopener" href="${pfUrlFichier(id,fi)}">${esc(x.relpath.split('/').pop())}</a>`:esc(x.relpath.split('/').pop())};
+ return retenus.map(lc=>{
+  const l=lots.find(x=>code(x)===lc)||{numero:'Lot '+lc,intitule:''};
+  const propres=inv.filter(x=>String(x.lot||'')===lc);
+  const par=t=>propres.filter(x=>t.includes(x.type));
+  const ecrits=par(['CCTP','DPGF','AE','PLANNING','NOTICE','CRT']),plans=par(['PLAN']);
+  const qrs=qr.filter(v=>(v.lots||[]).map(String).includes(lc));
+  const seuil=caSeuils[lc];
+  const lignes=[
+   ['Intitulé',esc(l.sous_lots&&l.sous_lots.length?l.sous_lots.map(x=>x.numero+' '+x.intitule).join(' / '):l.intitule||'—')],
+   ['CA minimum exigé',seuil?`${Number(seuil).toLocaleString('fr-FR')} € HT ${sieSrc(ca||{})}`:'Aucun seuil propre au lot trouvé'],
+   ['Pièces écrites du lot',ecrits.length?ecrits.map(x=>`<div>${fichier(x)} <span class="muted">· ${esc(x.type_libelle)}${x.lot_deduit?' (lot déduit)':''}</span></div>`).join(''):'<span class="badge amber">Aucune pièce propre au lot</span> les pièces communes s’appliquent'],
+   ['Plans du lot',plans.length?`${plans.length} plan(s) <button class="btn sm ghost" onclick="state.pfDceFiltre={q:'',lot:'${lc}',type:'PLAN'};go('dce')">Voir dans Pièces du DCE →</button>`:'—'],
+   ['Questions-réponses',qrs.length?`${qrs.length} question(s) citant ce lot <button class="btn sm ghost" onclick="pfAnaOnglet='qr';render()">Lire →</button>`:'Aucune question ne cite ce lot']];
+  return pfCarte(esc(l.numero)+(l.intitule&&!(l.sous_lots&&l.sous_lots.length)?' — '+esc(l.intitule):''),'Ce que le DCE prévoit pour ce lot. La synthèse du CCTP (périmètre, équipements, exigences) viendra ici.','',`<div class="table-wrap"><table class="pf-kv">${lignes.map(([k,v])=>`<tr><th>${k}</th><td colspan="2">${v}</td></tr>`).join('')}</table></div>`);
+ }).join('');
 }
 async function pfStatutAlerte(aid,statut){await sieAlerteStatut(aid,statut);delete pfResume[sieCurrentId()];render()}
 

@@ -193,3 +193,9 @@ a.btn{text-decoration:none}
 .pf-menu>div a,.pf-menu>div button{all:unset;cursor:pointer;padding:8px 10px;border-radius:7px;font-size:13px;color:#24324a}
 .pf-menu>div a:hover,.pf-menu>div button:hover{background:#f1f4f8}.pf-menu>div .danger{color:#b42318}
 a.pf-src{text-decoration:none;cursor:pointer}a.pf-src:hover{filter:brightness(.95);text-decoration:underline}
+
+.pf-ana-blocs{display:grid;grid-template-columns:1fr;gap:16px}
+.pf-ana-bloc h4{margin:0 0 6px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#6b7686}
+.pf-ana-bloc .pf-kv{width:100%}
+.pf-manquants{margin-top:6px;padding:7px 10px;border-radius:8px;background:#fffaf0;color:#6b5a2e;font-size:12.5px;line-height:1.6}
+a.pf-lien{color:#1f4e8c;text-decoration:none}a.pf-lien:hover{text-decoration:underline}
