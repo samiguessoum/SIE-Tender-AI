@@ -325,7 +325,7 @@ function pfDecisionCarte(id,f){
  const ret=f.lots.filter(l=>l.retenu).map(l=>l.numero),d=f.decision||'';
  const users=(sieSettings.users||[]).map(u=>[u.first,u.last].filter(Boolean).join(' ')).filter(Boolean);
  const ed=state.pfDecisionEdit;
- const resume=d?`<div class="pf-dec-res ${d==='GO'?'go':'nogo'}"><b>${esc(d)}</b>${d==='GO'&&f.decisionLots&&f.decisionLots.length?' sur '+esc(f.decisionLots.join(', ')):''}${f.decisionMotif?' — '+esc(f.decisionMotif):''}<div class="pf-sub muted">Décidé${f.decisionPar?' par '+esc(f.decisionPar):''}${f.decisionDate?' le '+esc(f.decisionDate):''}${f.decisionNote?' · « '+esc(f.decisionNote)+' »':''}</div></div>`:'<p class="muted">En attente : la direction décide après lecture de la fiche et de l’aide à la décision.</p>';
+ const resume=d?`<div class="pf-dec-res ${d==='GO'?'go':'nogo'}"><b>${esc(d)}</b>${d==='GO'&&f.decisionLots&&f.decisionLots.length?' sur '+esc(f.decisionLots.join(', ')):''}${f.decisionMotif?' — '+esc(f.decisionMotif):''}<div class="pf-sub muted">Décidé${f.decisionPar?' par '+esc(f.decisionPar):''}${f.decisionDate?' le '+esc(f.decisionDate):''}${f.decisionNote?' · « '+esc(f.decisionNote)+' »':''}</div></div>`:'<p class="muted">En attente : la direction décide après lecture de la fiche.</p>';
  const form=ed?`<div class="pf-dec-form">
    <div class="pf-dec-titre">${ed==='GO'?`GO sur ${ret.length?esc(ret.join(', ')):'<span class="pf-warn">aucun lot coché</span>'}`:'NO GO'}</div>
    ${ed==='NO GO'?`<label class="pf-f"><span>Motif (obligatoire)</span><select class="field" id="pf-dec-motif"><option value="">— Choisir —</option>${PF_MOTIFS_NOGO.map(m=>`<option ${f.decisionMotif===m?'selected':''}>${m}</option>`).join('')}</select></label>`:''}
@@ -379,8 +379,8 @@ function pfAideDecision(id,f){
  if(bloq.length)L('rouge','Alertes bloquantes',bloq.map(x=>esc(x.titre)).join(' ; '));
  const ico={vert:'✓',orange:'!',rouge:'✕',info:'i',gris:'–'};
  const n=k=>lignes.filter(x=>x.etat===k).length;
- return pfCarte('Aide à la décision',`${n('rouge')} point(s) bloquant(s) · ${n('orange')} à vérifier · ${n('vert')} favorable(s). Faits tirés du DCE et des paramètres de SIE : la décision reste à la direction.`,'',
-  `<div class="card-body pf-aide">${lignes.map(x=>`<div class="pf-aide-l ${x.etat}"><span>${ico[x.etat]}</span><div><b>${x.titre}</b><div class="pf-sub">${x.texte} ${x.src&&x.src.source?sieSrc(x.src):''}</div></div></div>`).join('')}</div>`);
+ return pfCarte('Éléments pour décider',`${n('rouge')} écart(s) · ${n('orange')} à vérifier · ${n('vert')} conforme(s). Constats tirés du DCE et des paramètres de SIE : la fiche informe, la direction décide.`,'',
+  `<div class="card-body pf-aide">${lignes.map(x=>`<div class="pf-aide-l ${x.etat}" title="${{vert:'Conforme',orange:'À vérifier',rouge:'Écart',info:'Information',gris:'—'}[x.etat]}"><span>${ico[x.etat]}</span><div><b>${x.titre}</b><div class="pf-sub">${x.texte} ${x.src&&x.src.source?sieSrc(x.src):''}</div></div></div>`).join('')}</div>`);
 }
 // Fiche imprimable / PDF : informations de l'analyse (avec leur source), lots, aide à la décision et décision tracée
 fichePrint=function(){
@@ -392,12 +392,12 @@ fichePrint=function(){
  const sec=(t,rows)=>`<h2>${t}</h2><table>${rows.map(([l,v,src])=>`<tr><th>${esc(l)}</th><td>${esc(v||'À vérifier')}${src?`<span class="src">${esc(src)}</span>`:''}</td></tr>`).join('')}</table>`;
  const lignes=(arr)=>arr.map(([k,l])=>{const [v,src]=val(k);return [l,v,src]});
  const aide=document.createElement('div');aide.innerHTML=pfAideDecision(id,f)||'';
- const aideTxt=[...aide.querySelectorAll('.pf-aide-l')].map(x=>{const t=x.cloneNode(true);t.querySelectorAll('.sourcechip,.pf-src').forEach(z=>z.remove());const e={vert:'Favorable',orange:'À vérifier',rouge:'Bloquant',info:'Info',gris:'—'}[x.className.split(' ')[1]]||'';return [t.querySelector('b').innerText,e,t.querySelector('.pf-sub').innerText.trim()]});
+ const aideTxt=[...aide.querySelectorAll('.pf-aide-l')].map(x=>{const t=x.cloneNode(true);t.querySelectorAll('.sourcechip,.pf-src').forEach(z=>z.remove());const e={vert:'Conforme',orange:'À vérifier',rouge:'Écart',info:'Info',gris:'—'}[x.className.split(' ')[1]]||'';return [t.querySelector('b').innerText,e,t.querySelector('.pf-sub').innerText.trim()]});
  const html=`<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Fiche de renseignement SIE — ${esc(c.id)}</title><style>
  @page{size:A4;margin:14mm}*{box-sizing:border-box}body{font:11.5px Arial,sans-serif;color:#17263a;max-width:900px;margin:24px auto;padding:0 20px}h1{font-size:19px;margin:0 0 4px}h2{font-size:13px;margin:18px 0 6px;padding-bottom:4px;border-bottom:2px solid #1f4e8c;color:#1f4e8c;text-transform:uppercase;letter-spacing:.04em}
  table{width:100%;border-collapse:collapse}th,td{border:1px solid #d6dde8;padding:6px 8px;text-align:left;vertical-align:top}th{width:32%;background:#f4f6fa;font-weight:600}.src{display:block;color:#7a8597;font-size:10px;margin-top:2px}
  .sub{color:#5b6676;margin:0 0 10px}.toolbar{margin-bottom:14px;display:flex;gap:8px}.toolbar button{padding:7px 12px;border:1px solid #b9c6da;border-radius:6px;background:#fff;cursor:pointer}
- .Bloquant{color:#b42318;font-weight:700}.Favorable{color:#1c7c45;font-weight:700}.À.vérifier{color:#9a6700}.dec{font-size:15px;font-weight:700}.go{color:#1c7c45}.nogo{color:#b42318}
+ .Écart{color:#b42318;font-weight:700}.Conforme{color:#1c7c45;font-weight:700}.À.vérifier{color:#9a6700}.dec{font-size:15px;font-weight:700}.go{color:#1c7c45}.nogo{color:#b42318}
  @media print{.toolbar{display:none}body{margin:0;max-width:none}}</style></head><body>
  <div class="toolbar"><button onclick="window.print()">Imprimer / Enregistrer en PDF</button><button onclick="window.close()">Fermer</button></div>
  <h1>FICHE DE RENSEIGNEMENT — ${esc(c.id)}</h1><p class="sub">${esc(c.name||'')} · éditée le ${new Date().toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'})} · informations issues de l’analyse du DCE (pièce et page indiquées)</p>
@@ -405,13 +405,33 @@ fichePrint=function(){
  ${sec('2. Acteurs',lignes([['acheteur','Acheteur'],['moa','Maître d’ouvrage'],['moe','Maître d’œuvre'],['architecte','Architecte'],['sps','Coordonnateur SPS'],['ssi','Coordonnateur SSI']]))}
  ${sec('3. Dates et visite',[...lignes([['date_limite','Date et heure limites de remise'],['date_limite_questions','Date limite des questions'],['delai_execution','Délai d’exécution'],['visite','Visite']]),['Responsable SIE de la visite',f.responsable||'À désigner','']])}
  <h2>4. Lots</h2><table><thead><tr><th style="width:12%">Lot</th><th style="width:auto">Intitulé</th><th style="width:14%">Métier SIE</th><th style="width:12%">Visé</th></tr></thead><tbody>${(f.lots||[]).map(l=>`<tr><td>${esc(l.numero)}</td><td>${esc(l.intitule)}</td><td>${pfEstLotSIE(l.intitule)?'Oui':''}</td><td>${l.retenu?'<b>Oui</b>':''}</td></tr>`).join('')||'<tr><td colspan="4">Aucun lot identifié</td></tr>'}</tbody></table>
- <h2>5. Aide à la décision</h2><table>${aideTxt.map(([t,e,d])=>`<tr><th>${esc(t)}</th><td><span class="${esc(e)}">${esc(e)}</span> ${esc(d)}</td></tr>`).join('')||'<tr><td>Analyse du DCE non disponible.</td></tr>'}</table>
+ ${pfLotsPourFiche(f).map(l=>{const lc=l.code||String(l.numero||'').replace(/^\D+/,'').replace(/^0+(?=\d)/,'');const r=(pfIALect[id+'|fiche_lot|'+lc]||{}).resultat,q=((pfIALect[id+'|qr_lot|'+lc]||{}).resultat||{}).qr||[];if(!r&&!q.length)return '';
+  const rows=r?PF_FICHE_IA.map(([k,t,n])=>{const arr=(r[k]||[]).slice(0,n);return arr.length?`<tr><th>${t}</th><td>${arr.map(x=>esc(x.texte)+((x.sources||[])[0]?`<span class="src">${esc(String(x.sources[0].source).split('/').pop())} p. ${x.sources[0].page}</span>`:'')).join('<br>')}</td></tr>`:''}).join(''):'';
+  const qq=q.filter(x=>x.impact&&x.impact!=='aucun').slice(0,8);
+  return `<h2>Ce que demande le ${esc(l.numero)} (lecture IA du CCTP)</h2><table>${rows}${qq.length?`<tr><th>Q/R qui changent l’offre</th><td>${qq.map(x=>'n°'+esc(x.num||'')+' ('+esc(x.impact)+') '+esc(x.texte)).join('<br>')}</td></tr>`:''}</table>`}).join('')}
+ <h2>5. Éléments pour décider</h2><table>${aideTxt.map(([t,e,d])=>`<tr><th>${esc(t)}</th><td><span class="${esc(e)}">${esc(e)}</span> ${esc(d)}</td></tr>`).join('')||'<tr><td>Analyse du DCE non disponible.</td></tr>'}</table>
  <h2>6. Décision de la direction</h2><table><tr><th>Décision</th><td class="dec ${f.decision==='GO'?'go':f.decision?'nogo':''}">${esc(f.decision||'En attente')}${f.decision==='GO'&&(f.decisionLots||[]).length?' — '+esc(f.decisionLots.join(', ')):''}</td></tr>
  ${f.decisionMotif?`<tr><th>Motif</th><td>${esc(f.decisionMotif)}</td></tr>`:''}<tr><th>Décidé par / le</th><td>${esc(f.decisionPar||'—')} ${f.decisionDate?'· '+esc(f.decisionDate):''}</td></tr>${f.decisionNote?`<tr><th>Commentaire de décision</th><td>${esc(f.decisionNote)}</td></tr>`:''}<tr><th>Observations de la direction</th><td>${esc(f.commentaire||'—')}</td></tr></table>
  </body></html>`;
  const w=window.open('','_blank');if(!w){alert('Autorisez les fenêtres contextuelles pour ouvrir la fiche imprimable.');return}
  w.document.open();w.document.write(html);w.document.close();w.focus();
 };
+// Ce que demande le lot : lecture IA du CCTP et des Q/R, pour que le décideur se fasse une idée (sans avis GO / NO GO)
+const PF_FICHE_IA=[['perimetre','Périmètre',4],['equipements','Principaux équipements',6],['marques_imposees','Marques et références',5],['points_attention','Points d’attention',6]];
+function pfLotsPourFiche(f){const r=f.lots.filter(l=>l.retenu);return r.length?r:f.lots.filter(l=>pfEstLotSIE(l.intitule))}
+function pfFicheLot(id,f){
+ const lots=pfLotsPourFiche(f);if(!lots.length)return '';
+ pfIACharger(id);
+ return lots.map(l=>{const lc=l.code||String(l.numero||'').replace(/^\D+/,'').replace(/^0+(?=\d)/,'');
+  const r=pfIALect[id+'|fiche_lot|'+lc]||{},q=pfIALect[id+'|qr_lot|'+lc]||{};
+  const corps=r.resultat?PF_FICHE_IA.map(([k,t,n])=>{const arr=(r.resultat[k]||[]).slice(0,n);return arr.length?`<h4 class="pf-h4">${t}</h4>${arr.map(x=>`<div class="pf-regle">${esc(x.texte)}${x.alerte||x.a_verifier?' <span class="badge red">à vérifier</span>':''} ${(x.sources||[]).slice(0,1).map(z=>sieSrc({source:z.source,page:z.page})).join('')}</div>`).join('')}`:''}).join('')
+   :`<div class="pf-ia-tete"><span class="muted">Le CCTP du lot n’a pas encore été lu.</span><button class="btn sm primary" ${r.encours?'disabled':''} onclick="pfIALire('fiche_lot','${lc}')">${r.encours?'<span class="pf-spin"></span> Lecture…':'✦ Lire le CCTP avec l’IA'}</button></div>${r.erreur?`<div class="pf-warn">${esc(r.erreur)}</div>`:''}`;
+  const qrs=((q.resultat||{}).qr||[]).filter(x=>x.impact&&x.impact!=='aucun');
+  const qrBloc=q.resultat?(qrs.length?`<h4 class="pf-h4">Questions-réponses qui changent l’offre</h4>${qrs.slice(0,8).map(x=>`<div class="pf-regle"><b>Q/R n°${esc(x.num||'')}</b> <span class="badge ${x.impact==='chiffrage'?'amber':'blue'}">${esc(x.impact)}</span> ${esc(x.texte)}</div>`).join('')}`:'')
+   :`<div class="pf-ia-tete" style="margin-top:10px"><span class="muted">Questions-réponses du lot non résumées.</span><button class="btn sm" ${q.encours?'disabled':''} onclick="pfIALire('qr_lot','${lc}')">${q.encours?'<span class="pf-spin"></span> Lecture…':'✦ Résumer les Q/R'}</button></div>`;
+  return pfCarte(`Ce que demande le ${esc(l.numero)}${l.intitule?' — '+esc(l.intitule):''}`,'Lu par l’IA dans le CCTP et les questions-réponses du lot, chaque ligne renvoie à sa page. Détail complet dans Analyse du DCE › Lot retenu.','',`<div class="card-body"><div class="pf-ia-bloc" style="margin-top:0"><span class="pf-ia-marque">✦ IA</span>${corps}${qrBloc}</div></div>`);
+ }).join('');
+}
 function pfDecisionValider(d){
  const f=ficheData(),ret=f.lots.filter(l=>l.retenu).map(l=>l.numero);
  const motif=d==='NO GO'?(document.getElementById('pf-dec-motif')||{}).value:'';
@@ -433,7 +453,7 @@ function pfFicheV2(){
  const go=f.decision==='GO',nb=PF_FICHE_CHAMPS.filter(k=>String(f[k]||'').trim()).length;
  const vis=(sieSettings.visitors||[]).filter(v=>v.status!=='Inactif');
  const actions=`${a&&a.fiche_interface?`<button class="btn" onclick="go('analyse')">Vérifier dans l’analyse →</button>`:''}<button class="btn primary" onclick="fichePrint()">📄 Imprimer / PDF</button>`;
- const decision=pfAideDecision(id,f)+pfDecisionCarte(id,f);
+ const decision=pfAideDecision(id,f)+pfFicheLot(id,f)+pfDecisionCarte(id,f);
  const lots=pfLotsCarte(id,f);
  return pfTete('Fiche de renseignement & GO / NO GO','Fiche selon le modèle SIE. Les informations viennent de l’analyse du DCE, où elles se vérifient et se corrigent ; ici on décide.',actions)
  +decision
