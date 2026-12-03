@@ -179,6 +179,8 @@ function pfAffaires(){
 
 
 // ---------------------------------------------------------------------------------------------- pièces du DCE
+const PF_ORDRE_PIECES=['QR','RC','RC_ANNEXE','CCAP','CRT','AE','CCTC','CCTP','DPGF','PLANNING','ATTESTATION_VISITE','FORMULAIRE','PGC','NOTICE','DIAGNOSTIC','AUTRE','PLAN','ARCHIVE'];
+const PF_PIECES_REPLIEES=['PLAN','ARCHIVE','DIAGNOSTIC','NOTICE','AUTRE','FORMULAIRE','PGC'];
 function pfDce(){
  const id=sieCurrentId(),fichiers=sieFiles().filter(f=>f.category==='dce'),pend=state.dcePending||[];
  const an=sieAnalyses[id]&&sieAnalyses[id].analyse;
@@ -186,9 +188,13 @@ function pfDce(){
  const types={};((an&&an.inventaire)||[]).forEach(x=>types[x.relpath]=x);
  const groupes={};
  for(const f of fichiers){const t=types[f.relpath];const g=t?t.type_libelle:(f.relpath.includes('/')?f.relpath.split('/').slice(-2,-1)[0]:'Racine');(groupes[g]=groupes[g]||[]).push({f,t})}
- const ordre=Object.entries(groupes).sort((a,b)=>b[1].length-a[1].length);
+ // Ordre de lecture : pièces écrites d'abord (Q/R, RC, CCAP…), puis notices, diagnostics et plans, ouverts seulement à la demande
+ const rang=arr=>{const t=arr[0].t&&arr[0].t.type;const i=PF_ORDRE_PIECES.indexOf(t);return i<0?(t?50:100):i};
+ const ordre=Object.entries(groupes).sort((a,b)=>rang(a[1])-rang(b[1])||a[0].localeCompare(b[0],'fr'));
+ ordre.forEach(([,arr])=>arr.sort((x,y)=>String((x.t&&x.t.lot)||'zz').localeCompare(String((y.t&&y.t.lot)||'zz'),'fr',{numeric:true})||x.f.relpath.localeCompare(y.f.relpath,'fr',{numeric:true})));
+ const ouvert=arr=>{const t=arr[0].t&&arr[0].t.type;return t&&!PF_PIECES_REPLIEES.includes(t)&&arr.length<=20};
  const total=fichiers.reduce((s,f)=>s+f.size,0);
- const liste=ordre.map(([g,arr])=>`<details class="pf-section"><summary>${esc(g)} <span class="badge gray">${arr.length}</span></summary><div class="pf-files">${arr.map(({f,t})=>pfLigneFichier(f,id,{lot:t&&t.lot,lu:t&&t.lu,deduit:t&&t.lot_deduit})).join('')}</div></details>`).join('');
+ const liste=ordre.map(([g,arr])=>`<details class="pf-section" ${ouvert(arr)?'open':''}><summary>${esc(g)} <span class="badge gray">${arr.length}</span></summary><div class="pf-files">${arr.map(({f,t})=>pfLigneFichier(f,id,{lot:t&&t.lot,lu:t&&t.lu,deduit:t&&t.lot_deduit})).join('')}</div></details>`).join('');
  const zipEnCours=typeof pfOccupe!=='undefined'&&pfOccupe.zip?`<div class="callout pf-busy"><span class="pf-spin"></span> ${esc(pfOccupe.zip)}</div>`:'';
  const zipsRestants=fichiers.filter(f=>/\.zip$/i.test(f.relpath)).length;
  return zipEnCours+(zipsRestants&&!zipEnCours?`<div class="callout">${zipsRestants} archive(s) ZIP à ouvrir. <button class="btn sm primary" onclick="pfExtraireZips(['dce'])">Extraire les archives</button></div>`:'')+pfTete('Pièces du DCE','Importez le dossier de consultation tel que reçu (dossier complet, sous-dossiers compris). Les fichiers restent sur le serveur SIE.',fichiers.length?`<button class="btn primary" onclick="go('analyse')">Analyser le DCE →</button>`:'')
