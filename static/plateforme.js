@@ -181,6 +181,48 @@ function pfAffaires(){
 // ---------------------------------------------------------------------------------------------- pièces du DCE
 const PF_ORDRE_PIECES=['QR','RC','RC_ANNEXE','CCAP','CRT','AE','CCTC','CCTP','DPGF','PLANNING','ATTESTATION_VISITE','FORMULAIRE','PGC','NOTICE','DIAGNOSTIC','AUTRE','PLAN','ARCHIVE'];
 const PF_PIECES_REPLIEES=['PLAN','ARCHIVE','DIAGNOSTIC','NOTICE','AUTRE','FORMULAIRE','PGC'];
+// Pièces attendues dans un DCE de travaux, vérifiées pour les lots retenus dans la fiche
+function pfPiecesAttendues(an,id){
+ if(!an||!an.inventaire)return '';
+ const inv=an.inventaire.filter(x=>!x.doublon_de),f=an.fiche||{};
+ const code=l=>String(l.code||String(l.numero||'').replace(/^\D+/,'')).replace(/^0+(?=\d)/,'');
+ const retenus=((state.fiches[id]||{}).lots||[]).filter(l=>l.retenu).map(code);
+ const nbLots=((f.lots||{}).valeur||[]).length;
+ const VALANT_AE=/valant\s+(?:a\.?\s?e\b|acte)/i;
+ const de=(...t)=>inv.filter(x=>t.includes(x.type)||(t.includes('AE')&&VALANT_AE.test(x.relpath)));
+ const pourLot=(arr,lot)=>arr.filter(x=>String(x.lot||'')===lot);
+ const items=[];
+ const ajout=(libelle,etat,detail,type)=>items.push({libelle,etat,detail,type});
+ const simple=(libelle,types,oblig)=>{const n=de(...types).length;ajout(libelle,n?'ok':(oblig?'ko':'info'),n?`${n} fichier(s)`:(oblig?'Introuvable dans le DCE : à demander à l’acheteur':'Aucune'),types[0])};
+ simple('Règlement de consultation',['RC'],true);
+ simple('CCAP',['CCAP'],true);
+ const parLot=(libelle,types,repli)=>{
+  const arr=de(...types);
+  if(!retenus.length||nbLots<2){ajout(libelle,arr.length?'ok':'ko',arr.length?`${arr.length} fichier(s)`:'Introuvable dans le DCE',types[0]);return}
+  for(const lot of retenus){
+   const propres=pourLot(arr,lot),communs=arr.filter(x=>!x.lot),rep=repli?de(...repli):[];
+   if(propres.length)ajout(`${libelle} · lot ${lot}`,'ok',`${propres.length} fichier(s)`,types[0]);
+   else if(communs.length||rep.length)ajout(`${libelle} · lot ${lot}`,'warn',`Pas de pièce propre au lot ${lot} : ${communs.length?'pièce commune à tous les lots':'voir '+rep[0].type_libelle} — vérifier qu’elle couvre le lot`,types[0]);
+   else ajout(`${libelle} · lot ${lot}`,'ko',`Aucune pièce pour le lot ${lot} : à demander à l’acheteur`,types[0]);
+  }
+ };
+ parLot('Acte d’engagement',['AE']);
+ parLot('DPGF / BPU',['DPGF']);
+ parLot('CCTP',['CCTP'],['CCTC']);
+ const crtDemande=(((f.pieces_exigees||{}).valeur)||[]).some(p=>/cadre de r[ée]ponse/i.test(p.piece));
+ const crt=de('CRT').length;
+ if(crtDemande||crt)ajout('Cadre de réponse technique',crt?'ok':'ko',crt?`${crt} fichier(s)`:'Exigé par le RC mais absent du DCE',`CRT`);
+ const qr=de('QR').length;
+ ajout('Questions-réponses',qr?'ok':'info',qr?`${qr} fichier(s)`:'Aucune importée : vérifier sur la plateforme qu’il n’y en a pas',`QR`);
+ const pl=de('PLANNING').length;
+ ajout('Planning de l’acheteur',pl?'ok':'info',pl?`${pl} fichier(s)`:'Aucun',`PLANNING`);
+ const ko=items.filter(x=>x.etat==='ko').length,warn=items.filter(x=>x.etat==='warn').length;
+ const ico={ok:'✓',ko:'✕',warn:'!',info:'–'};
+ return pfCarte('Pièces attendues',ko?`${ko} manquante(s)`+(warn?` · ${warn} à vérifier`:''):warn?`${warn} à vérifier`:'Toutes présentes','',
+  `<div class="card-body"><div class="pf-attendues">${items.map(x=>`<div class="pf-att ${x.etat}" title="${pfAttr(x.detail)}" onclick="pfAllerGroupe('${x.type}')"><span>${ico[x.etat]}</span><b>${esc(x.libelle)}</b><small>${esc(x.detail)}</small></div>`).join('')}</div>`
+  +(retenus.length||nbLots<2?'':`<p class="pf-note">Cochez les lots visés dans « Fiche & GO / NO GO » pour vérifier l’acte d’engagement, la DPGF et le CCTP de chaque lot.</p>`)+`</div>`);
+}
+function pfAllerGroupe(type){const d=document.querySelector(`details[data-type="${type}"]`);if(d){d.open=true;d.scrollIntoView({behavior:'smooth',block:'start'})}}
 function pfDce(){
  const id=sieCurrentId(),fichiers=sieFiles().filter(f=>f.category==='dce'),pend=state.dcePending||[];
  const an=sieAnalyses[id]&&sieAnalyses[id].analyse;
@@ -194,7 +236,7 @@ function pfDce(){
  ordre.forEach(([,arr])=>arr.sort((x,y)=>String((x.t&&x.t.lot)||'zz').localeCompare(String((y.t&&y.t.lot)||'zz'),'fr',{numeric:true})||x.f.relpath.localeCompare(y.f.relpath,'fr',{numeric:true})));
  const ouvert=arr=>{const t=arr[0].t&&arr[0].t.type;return t&&!PF_PIECES_REPLIEES.includes(t)&&arr.length<=20};
  const total=fichiers.reduce((s,f)=>s+f.size,0);
- const liste=ordre.map(([g,arr])=>`<details class="pf-section" ${ouvert(arr)?'open':''}><summary>${esc(g)} <span class="badge gray">${arr.length}</span></summary><div class="pf-files">${arr.map(({f,t})=>pfLigneFichier(f,id,{lot:t&&t.lot,lu:t&&t.lu,deduit:t&&t.lot_deduit})).join('')}</div></details>`).join('');
+ const liste=ordre.map(([g,arr])=>`<details class="pf-section" data-type="${(arr[0].t&&arr[0].t.type)||''}" ${ouvert(arr)?'open':''}><summary>${esc(g)} <span class="badge gray">${arr.length}</span></summary><div class="pf-files">${arr.map(({f,t})=>pfLigneFichier(f,id,{lot:t&&t.lot,lu:t&&t.lu,deduit:t&&t.lot_deduit})).join('')}</div></details>`).join('');
  const zipEnCours=typeof pfOccupe!=='undefined'&&pfOccupe.zip?`<div class="callout pf-busy"><span class="pf-spin"></span> ${esc(pfOccupe.zip)}</div>`:'';
  const zipsRestants=fichiers.filter(f=>/\.zip$/i.test(f.relpath)).length;
  return zipEnCours+(zipsRestants&&!zipEnCours?`<div class="callout">${zipsRestants} archive(s) ZIP à ouvrir. <button class="btn sm primary" onclick="pfExtraireZips(['dce'])">Extraire les archives</button></div>`:'')+pfTete('Pièces du DCE','Importez le dossier de consultation tel que reçu (dossier complet, sous-dossiers compris). Les fichiers restent sur le serveur SIE.',fichiers.length?`<button class="btn primary" onclick="go('analyse')">Analyser le DCE →</button>`:'')
@@ -202,7 +244,7 @@ function pfDce(){
   <div class="pf-inline"><label class="btn primary" style="cursor:pointer">⇧ Choisir un dossier complet<input type="file" webkitdirectory multiple style="display:none" onchange="dceChoose(this.files)"></label><label class="btn" style="cursor:pointer">⇧ Choisir des fichiers<input type="file" multiple style="display:none" onchange="dceChoose(this.files)"></label></div>
   ${pend.length?`<div class="callout" style="margin-top:12px"><b>${pend.length} fichier(s) sélectionné(s)</b> · ${sieNiceSize(pend.reduce((s,f)=>s+f.size,0))}<div class="two-btns" style="margin-top:8px"><button class="btn primary" ${state.dceBusy?'disabled':''} onclick="dceConfirm()">${state.dceBusy?'Import en cours…':'Importer sur le serveur'}</button><button class="btn" onclick="state.dcePending=[];siePendingFiles=[];render()">Annuler</button></div></div>`:''}
  </div></section>${typeof pfImportServeurCarte==='function'?pfImportServeurCarte('dce'):''}
- <section class="card sectiongap"><div class="card-head"><div><h3>DCE de la consultation</h3><small>${fichiers.length} fichier(s) · ${sieNiceSize(total)}${an?' · classés par type de pièce':' · lancez l’analyse pour classer les pièces'}</small></div></div><div class="card-body">${liste||'<p class="small">Aucune pièce importée.</p>'}</div></section>`;
+ ${pfPiecesAttendues(an,id)}<section class="card sectiongap"><div class="card-head"><div><h3>DCE de la consultation</h3><small>${fichiers.length} fichier(s) · ${sieNiceSize(total)}${an?' · classés par type de pièce':' · lancez l’analyse pour classer les pièces'}</small></div></div><div class="card-body">${liste||'<p class="small">Aucune pièce importée.</p>'}</div></section>`;
 }
 
 // Ligne de fichier commune : icône, nom lisible, détails, actions alignées à droite.

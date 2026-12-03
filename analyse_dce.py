@@ -195,9 +195,21 @@ _MOTS_VIDES = set('''lots lot plans plan pieces piece graphiques graphique techn
  version nouveau nouvelle existant existante phase pour avec des les une sur dans'''.split())
 
 
+# Sigles de corps d'état fréquents dans les noms de fichiers → mots des intitulés de lots
+_SIGLES = {'cvc': 'chauffage ventilation climatisation', 'cfo': 'courant fort electricite', 'cfa': 'courant faible electricite',
+           'elec': 'electricite', 'spk': 'sprinklage sprinkler', 'go': 'gros oeuvre', 'pb': 'plomberie', 'plb': 'plomberie',
+           'ssi': 'securite incendie', 'gtb': 'gestion technique', 'vrd': 'voirie reseaux', 'asc': 'ascenseur',
+           'cf': 'courant faible', 'menuis': 'menuiserie', 'serr': 'serrurerie'}
+
+
 def _mots_metier(t: str) -> set:
-    t = sans_accents(t).lower()
-    return {m for m in re.findall(r'[a-z]{3,}', t) if m not in _MOTS_VIDES}
+    t = sans_accents(t.replace('œ', 'oe').replace('Œ', 'OE')).lower()
+    mots = set()
+    for m in re.findall(r'[a-z]{2,}', t):
+        for x in (_SIGLES.get(m, m) + ' ' + m).split() if m in _SIGLES else [m]:
+            if len(x) >= 3 and x not in _MOTS_VIDES or x in ('go', 'pb'):
+                mots.add(x[:-1] if len(x) > 4 and x.endswith(('s', 'x')) else x)
+    return mots
 
 
 def lot_par_corps_etat(chemin: str, lots: list) -> str | None:
