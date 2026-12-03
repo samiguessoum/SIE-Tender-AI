@@ -1207,6 +1207,8 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
         'questions_reponses': qr_items,
         'vigilances_qr': vigilances,
         'alertes': alertes,
+        'clauses': clauses_contrat(corpus, lots_retenus),
+        'regles_memoire': regles_memoire(corpus),
         'inventaire': inventaire,
         'synthese': {'documents': len(inventaire), 'documents_lus': sum(1 for e in inventaire if e.get('lu')),
                      'par_type': par_type, 'champs_extraits': trouves, 'champs_a_verifier': manquants,
@@ -1217,6 +1219,112 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
         'avertissement': "Extraction par règles, sans IA. Chaque valeur porte sa source : la vérifier dans la pièce avant "
                          "de l'utiliser. Une valeur « À vérifier » n'a pas été trouvée et doit être saisie à la main.",
     }
+
+
+# --- Clauses financières et pénalités du CCAP (contrat valant AE et CCAP compris) -----------------------------------------
+_THEMES_CLAUSES = [
+    ('penalites_retard', 'Pénalités de retard',
+     r"p[ée]nalit[ée]s?(?: journali[èe]res?)?[^.]{0,120}?(?:retard|par jour|jour calendaire)",
+     [(r"(\d[\d .]{0,9}\d|\d)\s*(?:€|euros?)\s*(?:HT\s*)?par jour", '{} € par jour'),
+      (r"1\s*/\s*(\d{3,4})(?:[eè]me)?", '1/{} du montant par jour')]),
+    ('plafond_penalites', 'Plafond des pénalités',
+     r"(?:montant total des p[ée]nalit[ée]s|p[ée]nalit[ée]s[^.]{0,80}plafonn|plafond des p[ée]nalit)",
+     [(r"(?:exc[ée]der|plafonn[ée]e?s? [àa]|limit[ée]e?s? [àa])\s*(\d{1,2}(?:[,.]\d)?)\s*%", '{} % du montant'),
+      (r"(n'est pas plafonn|ne sont pas plafonn)", 'Non plafonnées')]),
+    ('retenue_garantie', 'Retenue de garantie',
+     r"retenue de garantie(?! et autres)[^.]{0,200}",
+     [(r"(\d{1,2}(?:[,.]\d+)?)\s*%", '{} %'), (r"(pas de retenue|aucune retenue|n'est pas pr[ée]vu|sans objet)", 'Aucune')]),
+    ('avance', 'Avance',
+     r"\bavance\b(?! [–-] garantie)[^.]{0,220}",
+     [(r"(?:taux[^.]{0,40}?|avance[^.]{0,60}?)(\d{1,2}(?:[,.]\d+)?)\s*%", '{} %'), (r"option ([AB]) (?:du|prévue)", 'Option {} du CCAG Travaux'),
+      (r"(pas d'avance|aucune avance|n'est pas pr[ée]vu)", 'Aucune')]),
+    ('variation_prix', 'Variation des prix',
+     r"(?:prix (?:sont |seront |du march[ée] sont )?(?:fermes|r[ée]visables|actualisables)|variation des prix)[^.]{0,120}",
+     [(r"\b(fermes? et actualisables?|r[ée]visables?|actualisables?|fermes?)\b", '{}')]),
+    ('delai_paiement', 'Délai de paiement',
+     r"d[ée]lai (?:global )?de paiement[^.]{0,120}",
+     [(r"(\d{2})\s*jours", '{} jours')]),
+    ('sous_traitance', 'Sous-traitance',
+     r"sous-traitance[^.]{0,150}(?:interdite|autoris|admise|n'est pas|limit)",
+     [(r"(interdite|n'est pas autoris[ée]e|limit[ée]e[^.]{0,40})", '{}'), (r"(autoris[ée]e|admise)", '{}')]),
+    ('assurances', 'Assurances exigées',
+     r"(?:assurance|attestation)[^.]{0,60}(?:d[ée]cennale|responsabilit[ée] civile)[^.]{0,120}",
+     [(r"(d[ée]cennale)", 'Décennale et RC à justifier')]),
+]
+
+
+def _phrase(texte: str, debut: int, fin: int, maxi: int = 320) -> str:
+    a = max(texte.rfind('. ', 0, debut), texte.rfind(' • ', 0, debut), texte.rfind('■', 0, debut), debut - 160)
+    b = texte.find('. ', fin)
+    b = len(texte) if b < 0 else b + 1
+    return texte[a + 1:min(b, a + 1 + maxi)].strip(' .•■')
+
+
+def clauses_contrat(corpus, lots_retenus: list | None = None) -> list:
+    """Clauses financières et pénalités, lues dans le CCAP (ou le contrat valant AE et CCAP) : une ligne par thème, avec la phrase source."""
+    docs = corpus.de_type('CCAP') + [d for d in corpus.de_type('AE') if re.search(r'valant', d['relpath'], re.I)]
+    if lots_retenus:
+        propres = [d for d in docs if str(d.get('lot') or '') in {str(l) for l in lots_retenus}]
+        docs = propres + [d for d in docs if not d.get('lot')] + [d for d in docs if d not in propres and d.get('lot')]
+    docs += corpus.de_type('RC')
+    sortie = []
+    for cle, titre, motif, valeurs in _THEMES_CLAUSES:
+        trouve = None
+        for d in docs:
+            for i, page in enumerate(d['pages'], 1):
+                for m in re.finditer(motif, page, re.I):
+                    ph = _phrase(page, m.start(), m.end())
+                    if len(re.findall(r'(?:^|\s)\d{1,2}(?:\.\d{1,2}){1,3}\.?\s+[A-ZÉÈ]', ph)) >= 2 or len(ph) < 45:
+                        continue                                   # ligne de sommaire ou titre seul
+                    zone = page[m.start():m.end() + 260]
+                    val = next((gabarit.format(re.sub(r'\s+', ' ', v.group(1)).strip()) for r, gabarit in valeurs
+                                for v in [re.search(r, zone, re.I)] if v), None)
+                    if val or not trouve:
+                        trouve = {'cle': cle, 'theme': titre, 'valeur': val, 'extrait': ph,
+                                  'source': d['relpath'], 'page': i}
+                    if val:
+                        break
+                if trouve and trouve['valeur']:
+                    break
+            if trouve and trouve['valeur']:
+                break
+        if trouve:
+            if trouve['valeur']:
+                trouve['valeur'] = trouve['valeur'][:1].upper() + trouve['valeur'][1:]
+            sortie.append(trouve)
+    # Autres pénalités chiffrées (absence en réunion, retard de documents, propreté…) : jusqu'à 8, sans doublon
+    vues = {x['extrait'] for x in sortie}
+    for d in docs:
+        for i, page in enumerate(d['pages'], 1):
+            for m in re.finditer(r"p[ée]nalit[ée](?: forfaitaire| journali[èe]re)?\s+(?:de|d'un montant de|fix[ée]e? [àa])\s+(\d[\d .]{0,9}\d|\d)\s*(?:€|euros?)(?:\s*HT)?(\s*(?:par|pour chaque)\s+[a-zé' ]{3,40})?", page, re.I):
+                ph = _phrase(page, m.start(), m.end(), 240)
+                if ph in vues or ph[:90] in vues or len(sortie) >= 16:
+                    continue
+                vues.update({ph, ph[:90]})
+                sortie.append({'cle': 'autre_penalite', 'theme': 'Autre pénalité', 'valeur': re.sub(r'\s+(?:et|sauf|ou)$', '', f"{re.sub(r'\s+', ' ', m.group(1))} €{(m.group(2) or '').rstrip()}"),
+                               'extrait': ph, 'source': d['relpath'], 'page': i})
+    return sortie
+
+
+def regles_memoire(corpus) -> list:
+    """Consignes de forme et de contenu du mémoire technique, lues dans le RC et le cadre de réponse."""
+    regles, vues = [], set()
+    motif = re.compile(r"\bm[ée]moire\b|cadre de r[ée]ponse|note m[ée]thodologique|offre technique", re.I)
+    exigence = re.compile(r"\b(?:doit|doivent|devra|devront|comprendr|comporter|pr[ée]cise|indiquer|d[ée]tailler|pr[ée]senter|"
+                          r"pages?|police|format A[34]|taille|recto|ne (?:pas )?d[ée]passer|n'exc[ée]d|obligatoire|sera not[ée])", re.I)
+    for d in corpus.de_type('RC', 'CRT'):
+        for i, page in enumerate(d['pages'], 1):
+            for m in motif.finditer(page):
+                ph = _phrase(page, m.start(), m.end(), 360)
+                cle = re.sub(r'\W+', '', ph.lower())[:120]
+                if len(ph) < 40 or cle in vues or not exigence.search(ph):
+                    continue
+                vues.add(cle)
+                forme = bool(re.search(r"pages?|police|format|taille|recto|caract[èe]res|annexes?", ph, re.I))
+                regles.append({'type': 'forme' if forme else 'contenu', 'texte': ph, 'source': d['relpath'], 'page': i})
+                if len(regles) >= 14:
+                    return regles
+    return regles
 
 
 def fiche_pour_interface(resultat: dict) -> dict:

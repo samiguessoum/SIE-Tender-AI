@@ -429,3 +429,30 @@ def test_champs_corriges_et_valides(tmp_path):
     assert f['reference']['valeur'] == 'P9999-AOO-TEST' and f['reference']['verifie'] and not f['reference'].get('corrige')
     assert f['lieu']['valeur'] == 'Montreuil' and f['lieu']['saisie'] and 'lieu' in out['synthese']['champs_extraits']
     assert res['fiche']['date_limite']['valeur'] == '17/02/2026 à 14h00'          # le résultat brut n'est pas modifié
+
+
+CCAP_TEST = """CAHIER DES CLAUSES ADMINISTRATIVES PARTICULIERES
+ARTICLE 5 - PRIX
+Les prix du marché sont révisables selon les modalités ci-après.
+Retenue de garantie : les règlements sont diminués d'une retenue de garantie d'un taux de 5,0% calculée sur le montant TTC.
+Avance : une avance est prévue. Le taux de cette avance est fixé à 5 % du montant initial.
+Délai de paiement : le délai de paiement est de 30 jours à compter de la réception de la demande de paiement.
+ARTICLE 9 - PENALITES
+En cas de retard dans l'exécution, le titulaire subit une pénalité journalière de 300 € HT par jour calendaire de retard.
+Le montant total des pénalités ne peut excéder 10 % du montant du marché.
+En cas d'absence aux réunions de chantier, il sera passible d'une pénalité de 150 € par absence constatée.
+"""
+
+
+def test_clauses_du_ccap(tmp_path):
+    d = tmp_path / 'DCE'
+    d.mkdir()
+    (d / 'CCAP.txt').write_text(CCAP_TEST, encoding='utf-8')
+    (d / 'RC.txt').write_text(RC_STYLE_PLACE + "\nLe mémoire technique ne devra pas dépasser 20 pages au format A4, police Arial 11.\n", encoding='utf-8')
+    res = A.analyser(_documents_depuis_dossier(d), cache_dir=tmp_path / 'c')
+    v = {c['cle']: c['valeur'] for c in res['clauses']}
+    assert v['penalites_retard'] == '300 € par jour' and v['plafond_penalites'] == '10 % du montant'
+    assert v['retenue_garantie'] == '5,0 %' and v['avance'] == '5 %' and v['delai_paiement'] == '30 jours'
+    assert v['variation_prix'].lower().startswith('révisable')
+    assert any(c['cle'] == 'autre_penalite' and c['valeur'].startswith('150 €') for c in res['clauses'])
+    assert any(r['type'] == 'forme' and '20 pages' in r['texte'] for r in res['regles_memoire'])

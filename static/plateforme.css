@@ -204,3 +204,6 @@ a.pf-lien{color:#1f4e8c;text-decoration:none}a.pf-lien:hover{text-decoration:und
 .pf-kv tr.pf-ok th{color:#1c7c45}
 .pf-champ-edit{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.pf-champ-edit .field{flex:1 1 240px;min-width:200px}
 .pf-lienbtn{all:unset;cursor:pointer;color:#7a5a12;border-bottom:1px dashed #c9a85a}.pf-lienbtn:hover{color:#1f4e8c;border-color:#1f4e8c}
+
+.pf-h4{margin:12px 0 6px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#6b7686}
+.pf-regle{padding:7px 0;border-bottom:1px solid #eef1f5;font-size:13px;line-height:1.5;color:#2c3a52}.pf-regle:last-child{border-bottom:0}

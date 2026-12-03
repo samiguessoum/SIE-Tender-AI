@@ -146,7 +146,7 @@ function pfAnalyseV2(){
  const an=a.analyse,f=an.fiche,s=an.synthese,al=a.alertes||[];
  const ouvertes=al.filter(x=>!['Traité','Sans objet'].includes(x.statut));
  const qr=(an.vigilances_qr||[]).filter(v=>v.motifs.length);
- const onglets=[['synthese','Synthèse'],['criteres','Critères & pièces exigées'],['alertes',`Alertes <b class="pf-count-b ${ouvertes.length?'warn':''}">${ouvertes.length}</b>`],['qr',`Questions-réponses <b class="pf-count-b">${qr.length}</b>`],['lot','Lot retenu']];
+ const onglets=[['synthese','Synthèse'],['criteres','Critères & pièces exigées'],['alertes',`Alertes <b class="pf-count-b ${ouvertes.length?'warn':''}">${ouvertes.length}</b>`],['clauses','Clauses du CCAP'],['qr',`Questions-réponses <b class="pf-count-b">${qr.length}</b>`],['lot','Lot retenu']];
  if(pfAnaOnglet==='pieces')pfAnaOnglet='lot';
  const tabs=`<div class="pf-tabs">${onglets.map(([k,l])=>`<button class="${pfAnaOnglet===k?'on':''}" onclick="pfAnaOnglet='${k}';render()">${l}</button>`).join('')}</div>`;
  const date=a.date?new Date(a.date).toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'}):'';
@@ -180,7 +180,10 @@ function pfAnalyseV2(){
   const heures=(f.heures_insertion&&f.heures_insertion.valeur||[]);
   corps=pfCarte('Critères de jugement des offres',f.criteres&&f.criteres.source?sieSrc(f.criteres):'','',crit.length?`<div class="card-body pf-crit">${crit.map(c=>`<div class="pf-crit-l"><div><b>${esc(c.code)}. ${esc(c.libelle)}</b></div><div class="pf-crit-p">${c.poids} ${esc(c.unite||'')}</div></div>${c.sous_criteres.map(x=>`<div class="pf-crit-l sub"><div>${esc(x.code)} ${esc(x.libelle)}</div><div class="pf-crit-p">${x.poids} ${esc(pfUniteSous(c,x))}</div></div>`).join('')}`).join('')}</div>`:pfVide('Critères non trouvés : à vérifier dans le RC.'))
    +pfCarte(`Pièces exigées par le RC (${pieces.length})`,'Le contrôle final vérifie leur présence dans le dossier de réponse.','',pieces.length?`<div class="table-wrap"><table class="pf-table"><thead><tr><th>Pièce</th><th>Groupe</th><th></th><th class="right">Source</th></tr></thead>${pieces.map(p=>`<tr><td>${esc(p.piece)}</td><td class="muted">${esc(p.groupe||'')}</td><td>${p.eliminatoire?'<span class="badge red">Éliminatoire</span>':''}${p.obligatoire?'':'<span class="badge gray">Facultatif</span>'}</td><td class="right">${sieSrc(p)}</td></tr>`).join('')}</table></div>`:pfVide('Liste non trouvée : à vérifier dans le RC.'))
+   +pfReglesMemoire(an)
    +(heures.length?pfCarte('Clause d’insertion sociale','','',`<div class="card-body">${heures.map(h=>`<span class="pf-pill">${esc(h.element)} : <b>${h.heures} h</b></span>`).join(' ')}</div>`):'');
+ }else if(pfAnaOnglet==='clauses'){
+  corps=pfClauses(an);
  }else if(pfAnaOnglet==='alertes'){
   const liste=al.map((x,i)=>({x,i})).filter(({x})=>pfAlerteFiltre==='toutes'||(pfAlerteFiltre==='ouvertes'?!['Traité','Sans objet'].includes(x.statut):['Traité','Sans objet'].includes(x.statut)));
   corps=pfCarte('Alertes et points de vigilance','Chaque alerte se vérifie dans la pièce source puis se classe. Les alertes « Bloquant » apparaissent au contrôle final.',`<div class="pf-seg">${[['ouvertes','Ouvertes'],['traitees','Traitées'],['toutes','Toutes']].map(([k,l])=>`<button class="${pfAlerteFiltre===k?'on':''}" onclick="pfAlerteFiltre='${k}';render()">${l}</button>`).join('')}</div>`,
@@ -193,6 +196,27 @@ function pfAnalyseV2(){
   corps=pfLotRetenu(id,an,al,qr);
  }
  return tete+bandeau+tabs+corps+`<p class="pf-note">${esc(an.avertissement||'')}</p>`;
+}
+// Clauses financières et pénalités du CCAP : valeur repérée + phrase source, à confirmer dans la pièce
+function pfClauses(an){
+ const cl=an.clauses;
+ if(!cl)return pfCarte('Clauses du CCAP','','',pfVide('Relancez l’analyse pour lire les clauses du CCAP.'));
+ const principales=cl.filter(x=>x.cle!=='autre_penalite'),autres=cl.filter(x=>x.cle==='autre_penalite');
+ const THEMES=['Pénalités de retard','Plafond des pénalités','Retenue de garantie','Avance','Variation des prix','Délai de paiement','Sous-traitance','Assurances exigées'];
+ const manquants=THEMES.filter(t=>!principales.some(x=>x.theme===t));
+ const ligne=x=>`<tr><th>${esc(x.theme)}</th><td>${x.valeur?`<b>${esc(x.valeur)}</b>`:'<span class="badge amber">À lire</span>'}<div class="pf-sub muted">« ${esc(x.extrait)} »</div></td><td class="right">${sieSrc({source:x.source,page:x.page,extrait:x.extrait})}</td></tr>`;
+ return pfCarte('Clauses financières et pénalités','Repérées dans le CCAP (ou le contrat valant AE et CCAP) du lot retenu. Chaque ligne cite sa phrase : ouvrez la source pour la confirmer.','',
+   `<div class="table-wrap"><table class="pf-kv">${principales.map(ligne).join('')}</table></div>${manquants.length?`<div class="card-body"><div class="pf-manquants"><span class="badge amber">Non trouvé</span> ${manquants.map(esc).join(' · ')} — à lire dans le CCAP</div></div>`:''}`)
+  +(autres.length?pfCarte(`Autres pénalités chiffrées (${autres.length})`,'Absences en réunion, retards de documents, propreté, sous-traitance non déclarée… À intégrer dans l’organisation du chantier.','',`<div class="table-wrap"><table class="pf-kv">${autres.map(ligne).join('')}</table></div>`):'');
+}
+// Consignes du RC et du cadre de réponse pour le mémoire technique
+function pfReglesMemoire(an){
+ const r=an.regles_memoire||[],f=an.fiche||{},pages=f.memoire_pages;
+ const forme=r.filter(x=>x.type==='forme'),contenu=r.filter(x=>x.type==='contenu');
+ const bloc=(t,arr)=>arr.length?`<h4 class="pf-h4">${t}</h4>${arr.map(x=>`<div class="pf-regle">« ${esc(x.texte)} » ${sieSrc({source:x.source,page:x.page,extrait:x.texte})}</div>`).join('')}`:'';
+ const tete=pages&&pages.statut==='extrait'?`<div class="pf-pill">Limite : <b>${esc(pages.valeur)}</b> ${sieSrc(pages)}</div>`:'';
+ return pfCarte('Consignes pour le mémoire technique','Phrases du RC et du cadre de réponse qui encadrent le mémoire. Elles serviront de plan et de liste de contrôle à l’étape Mémoire technique.','',
+  r.length||tete?`<div class="card-body">${tete}${bloc('Forme',forme)}${bloc('Contenu attendu',contenu)}</div>`:pfVide('Aucune consigne repérée dans le RC : vérifier s’il existe un cadre de réponse ou une trame imposée.'));
 }
 // Onglet « Lot retenu » : tout ce que le DCE dit du ou des lots auxquels SIE répond
 function pfLotRetenu(id,an,al,qr){
