@@ -40,7 +40,7 @@ Réponds UNIQUEMENT en JSON valide, sans texte autour, au format :
 Chaque élément de liste est un objet {"texte": "phrase courte et précise", "sources": ["S3", "S7"]}.
 - perimetre : ce que le lot doit réaliser (ouvrages, zones, nature des travaux).
 - equipements : principaux équipements et ouvrages à fournir et poser, avec les quantités si les extraits les donnent.
-- marques_imposees : marques, gammes ou références imposées ou citées « ou équivalent » (préciser lequel des deux).
+- marques_imposees : marques, gammes ou références citées. Pour chacune, recopie exactement si l'extrait dit « ou équivalent » ; n'écris « sans équivalent » que si l'extrait l'exclut explicitement.
 - exigences : normes, performances, essais, documents à fournir, garanties.
 - interfaces : ce qui est à la charge des autres lots ou en coordination avec eux.
 - points_attention : contraintes qui coûtent ou qui risquent (site occupé, travaux de nuit, phasage, dépose, délais).
@@ -175,6 +175,13 @@ def verifier(donnees: dict, extraits: list[dict]) -> tuple[dict, dict]:
             sortie = {'texte': texte, 'sources': [{'source': extraits[n - 1]['source'], 'page': extraits[n - 1]['page']} for n in dict.fromkeys(ids)]}
             if douteux:
                 sortie['a_verifier'] = douteux[:5]
+            if cle == 'marques_imposees' and re.search(r"sans mention d'[ée]quivalent|impos[ée]e?s?(?! ou)|sans [ée]quivalent", texte, re.I):
+                # l'IA dit « imposée » : vérifier que l'extrait cité ne dit pas « ou équivalent » juste après la marque
+                for marque in re.findall(r"\b[A-Z][A-Za-z]{2,}\b", texte):
+                    if re.search(re.escape(marque) + r"[^.]{0,120}?ou (?:techniquement )?[ée]quivalent", cites, re.I):
+                        sortie['alerte'] = f"Le CCTP cité indique « {marque} … ou équivalent » : vérifier si la marque est imposée."
+                        suspects += 1
+                        break
             for k in ('num', 'impact'):
                 if el.get(k) is not None:
                     sortie[k] = str(el[k])[:20]

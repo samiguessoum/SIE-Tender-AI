@@ -63,3 +63,10 @@ def test_qr_du_lot_et_reponse_illisible():
         assert False
     except ValueError:
         pass
+
+
+def test_marque_dite_imposee_alors_que_le_cctp_admet_un_equivalent():
+    ex = [{'texte': 'Le système alarme intrusion sera de marque Vanderbilt ou équivalent, constitué de une centrale.', 'source': 'CCTP.pdf', 'page': 64}]
+    rep = json.dumps({'marques_imposees': [{'texte': "Centrale intrusion : Vanderbilt, gamme SPC, sans mention d'équivalent.", 'sources': ['S1']}]})
+    r = I.executer(Faux(rep), 'fiche_lot', ex, '3')
+    assert 'Vanderbilt' in r['resultat']['marques_imposees'][0]['alerte']
