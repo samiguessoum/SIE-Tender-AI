@@ -195,7 +195,7 @@ function pfAnalyseV2(){
  }else{
   corps=pfLotRetenu(id,an,al,qr);
  }
- return tete+bandeau+tabs+corps+`<p class="pf-note">${esc(an.avertissement||'')}</p>`;
+ return tete+bandeau+tabs+corps+`<p class="pf-note">Informations, clauses et alertes extraites par règles, sans IA ; seuls les blocs marqués ✦ IA sont lus par l’IA, à la demande. Chaque valeur porte sa source : la vérifier dans la pièce avant de l’utiliser.</p>`;
 }
 // Lectures IA du DCE (fiche du lot, consignes du mémoire, Q/R) : chaque élément cite la pièce et la page
 const pfIALect={},pfIAChargees={};
