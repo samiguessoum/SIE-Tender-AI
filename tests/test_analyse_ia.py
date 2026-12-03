@@ -70,3 +70,11 @@ def test_marque_dite_imposee_alors_que_le_cctp_admet_un_equivalent():
     rep = json.dumps({'marques_imposees': [{'texte': "Centrale intrusion : Vanderbilt, gamme SPC, sans mention d'équivalent.", 'sources': ['S1']}]})
     r = I.executer(Faux(rep), 'fiche_lot', ex, '3')
     assert 'Vanderbilt' in r['resultat']['marques_imposees'][0]['alerte']
+
+
+def test_marque_sans_mention_de_l_equivalent():
+    ex = [{'texte': 'Le système alarme intrusion sera de marque Vanderbilt ou équivalent, gamme SPC.', 'source': 'CCTP.pdf', 'page': 64}]
+    rep = json.dumps({'marques_imposees': [{'texte': 'Centrale intrusion : marque Vanderbilt gamme SPC.', 'sources': ['S1']},
+                                           {'texte': 'Commandes Legrand Mosaic ou équivalent.', 'sources': ['S1']}]})
+    m = I.executer(Faux(rep), 'fiche_lot', ex, '3')['resultat']['marques_imposees']
+    assert 'alerte' in m[0] and 'alerte' not in m[1]

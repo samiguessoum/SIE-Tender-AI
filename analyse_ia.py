@@ -175,11 +175,12 @@ def verifier(donnees: dict, extraits: list[dict]) -> tuple[dict, dict]:
             sortie = {'texte': texte, 'sources': [{'source': extraits[n - 1]['source'], 'page': extraits[n - 1]['page']} for n in dict.fromkeys(ids)]}
             if douteux:
                 sortie['a_verifier'] = douteux[:5]
-            if cle == 'marques_imposees' and re.search(r"sans mention d'[ée]quivalent|impos[ée]e?s?(?! ou)|sans [ée]quivalent", texte, re.I):
+            if cle == 'marques_imposees' and (re.search(r"sans mention d'[ée]quivalent|impos[ée]e?s?(?! ou)|sans [ée]quivalent", texte, re.I)
+                                              or not re.search(r"[ée]quivalent", texte, re.I)):
                 # l'IA dit « imposée » : vérifier que l'extrait cité ne dit pas « ou équivalent » juste après la marque
                 for marque in re.findall(r"\b[A-Z][A-Za-z]{2,}\b", texte):
                     if re.search(re.escape(marque) + r"[^.]{0,120}?ou (?:techniquement )?[ée]quivalent", cites, re.I):
-                        sortie['alerte'] = f"Le CCTP cité indique « {marque} … ou équivalent » : vérifier si la marque est imposée."
+                        sortie['alerte'] = f"Le CCTP cité indique « {marque} … ou équivalent » : la marque n'est pas imposée."
                         suspects += 1
                         break
             for k in ('num', 'impact'):
