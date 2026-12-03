@@ -93,6 +93,7 @@ TYPES = {
     'RC_ANNEXE': (12, 'Annexe au RC'),
     'FORMULAIRE': (13, 'Formulaire de candidature'),
     'DIAGNOSTIC': (14, 'Diagnostic / rapport'),
+    'NOTICE': (14, 'Notices et notes techniques'),
     'AUTRE': (15, 'Autre pièce'),
     'PLAN': (20, 'Plan / visuel'),
     'ARCHIVE': (21, 'Archive ZIP'),
@@ -163,10 +164,53 @@ def classer(chemin: str) -> str:
             r'\bplans?\b|coupe|facade|carnet|nomenclature|synoptique|mqte|perspective|details?\b|mood board|'
             r'\btni\b|\brdc\b|\br\+\d|entresol|sous[- ]sol|cellule type|\bniveau\b|\betage\b', nom):
         return 'PLAN'
+    if re.search(r"acte special|sous[- ]traitance|attestation sur l.honneur|\bdc[1-4]\b", nom):
+        return 'FORMULAIRE'
+    if re.search(r"\brapports?\b", nom):
+        return 'DIAGNOSTIC'
+    if re.search(r"\bnotices?\b|notes? (?:de calcul|justificative|explicative)|descente de charges?|\bnot\b|\bndc\b|bilans? de puissance", nom):
+        return 'NOTICE'
+    if re.search(r'calendrier', nom):
+        return 'PLANNING'
+    if re.search(r'\bsch\b|schemas?\b|unifilaire', nom):
+        return 'PLAN'
     if 'cctp' in p and ext in ('.pdf', '.docx'):
         # pièce rangée dans un dossier « CCTP » sans en être un (notices, tableaux...)
         return 'CCTP' if re.search(r'\blot\b|cctp', nom) else 'AUTRE'
+    # Les dossiers du DCE disent souvent ce qu'ils contiennent (« 02_Pièces graphiques/ », « Rapports de diagnostic/ »…)
+    dossier = p.rsplit('/', 1)[0] if '/' in p else ''
+    if re.search(r'diagnostic|\brapports?\b', dossier):
+        return 'DIAGNOSTIC'
+    if re.search(r'\bdoe\b|notes? de calcul|\bnotices?\b', dossier):
+        return 'NOTICE'
+    if re.search(r'pieces? graphiques?|\bplans?\b|\bpg\b|coffrage|geometre|\bsynoptiques?\b|schemas?\b', dossier):
+        return 'PLAN'
     return 'AUTRE'
+
+
+# Mots trop généraux pour rattacher une pièce à un lot par son corps d'état
+_MOTS_VIDES = set('''lots lot plans plan pieces piece graphiques graphique techniques technique travaux dossier dossiers indice niveau
+ niveaux dce pro exe apd aps sols plafonds plafond etage etages sous general generale generaux generales batiment batiments
+ tous corps etat etats travaux lots architectes architecte annexe annexes document documents rapport rapports fichier
+ version nouveau nouvelle existant existante phase pour avec des les une sur dans'''.split())
+
+
+def _mots_metier(t: str) -> set:
+    t = sans_accents(t).lower()
+    return {m for m in re.findall(r'[a-z]{3,}', t) if m not in _MOTS_VIDES}
+
+
+def lot_par_corps_etat(chemin: str, lots: list) -> str | None:
+    """Lot dont l'intitulé partage le plus de mots métier avec les dossiers et le nom de la pièce (« 04_Electricité CFO Cfa/ » → lot Électricité).
+    Rien si aucun lot ne se détache."""
+    mots = _mots_metier(chemin.replace('_', ' '))
+    par_lot = {l['numero']: _mots_metier(l.get('intitule') or '') for l in lots if l.get('intitule')}
+    # un mot présent dans plusieurs intitulés (« Parcs Milton et Montholon ») ne distingue aucun lot
+    communs = {m for m in set().union(*par_lot.values()) if sum(m in v for v in par_lot.values()) > 1} if par_lot else set()
+    scores = sorted(((len((mots & v) - communs), n) for n, v in par_lot.items()), reverse=True)
+    if scores and scores[0][0] >= 1 and (len(scores) == 1 or scores[0][0] > scores[1][0]):
+        return scores[0][1]
+    return None
 
 # --------------------------------------------------------------------------- lecture du texte
 
@@ -511,12 +555,12 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
         # « La Caisse d'Assurance Vieillesse des Pharmaciens (CAVP) est propriétaire / maître d'ouvrage … »
         r = corpus.chercher(r"\b(?:La|Le|L['’])\s*([A-ZÀ-Ý][\w'’À-ÿ\s-]{5,90}?)\s*\(([A-Z]{2,10})\)\s*,?\s*"
                             r"(?:est (?:propri[ée]taire|le pouvoir adjudicateur|l'acheteur|(?:le |la )?ma[iî]tre d)|ma[iî]tre d'ouvrage)",
-                            ['RC', 'CCAP', 'CCTC', 'CCTP', 'AUTRE'], flags=0, groupe=None)
+                            ['RC', 'CCAP', 'CCTC', 'CCTP', 'NOTICE', 'AUTRE'], flags=0, groupe=None)
         if r:
             r = (f"{re.sub(r'\s+', ' ', r[4].group(1)).strip()} ({r[4].group(2)})",) + tuple(r[1:4])
     if not r:
         # Cartouche des plans : « Maîtrise d'ouvrage  CAVP (Caisse d'Assurance Vieillesse des Pharmaciens) »
-        r = corpus.chercher(r"Ma[iî]trise d'ouvrage\s*\n\s*([A-Z]{2,10})\s*\(([^)]{5,90})\)", ['RC', 'CCAP', 'CCTP', 'AUTRE', 'PLAN'], groupe=None)
+        r = corpus.chercher(r"Ma[iî]trise d'ouvrage\s*\n\s*([A-Z]{2,10})\s*\(([^)]{5,90})\)", ['RC', 'CCAP', 'CCTP', 'NOTICE', 'AUTRE', 'PLAN'], groupe=None)
         if r:
             r = (f"{re.sub(r'\s+', ' ', r[4].group(2)).strip()} ({r[4].group(1)})",) + tuple(r[1:4])
     if not r:
@@ -811,6 +855,12 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
                    'sous_lots': macro[k], 'retenu': False} for k in sorted(macro)]
     lots_fiche += [{'numero': f"Lot {l['numero']}", 'code': l['numero'], 'intitule': l['intitule'],
                     'sous_lots': [], 'retenu': False} for l in lots if not l['parent']]
+    simples = [l for l in lots if not l['parent'] and l.get('intitule') and l['intitule'] != A_VERIFIER]
+    if len(simples) >= 2:
+        for e in inventaire:
+            if not e['lot'] and e['type'] not in ('RC', 'CCAP', 'AE', 'QR', 'FORMULAIRE', 'RC_ANNEXE', 'PGC', 'ATTESTATION_VISITE'):
+                e['lot'] = lot_par_corps_etat(e['relpath'], simples)
+                e['lot_deduit'] = bool(e['lot'])
     fiche['lots'] = {'valeur': lots_fiche, 'statut': 'extrait' if lots_fiche else 'a_verifier',
                      'source': src_lots[0] if src_lots else None, 'page': src_lots[1] if src_lots else None}
     r = corpus.chercher(r"(aucune offre ne pourra [^.]{0,160}?sous-lots?[^.]*\.)", RC)

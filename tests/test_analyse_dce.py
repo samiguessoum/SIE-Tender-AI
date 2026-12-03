@@ -374,3 +374,16 @@ def test_registre_questions_reponses_tableur():
              "Peut-on visiter le site un autre jour ? | Non."]
     q = A.parser_qr(pages, 'Questions réponses.xls')
     assert [x['num'] for x in q] == [1, 2] and q[0]['reponse'].startswith('Oui')
+
+
+def test_classement_par_dossiers_et_lot_par_corps_d_etat():
+    assert A.classer('DCE/02_Pièces graphiques/04_Electricité CFO Cfa/01_Sols/URSSAF_PRO_PG_ELEC_N0.pdf') == 'PLAN'
+    assert A.classer('DCE/Structure/1-Rapports de diagnostic/e_2025-10-20_milton.pdf') == 'DIAGNOSTIC'
+    assert A.classer('DCE/Pièces écrites/659_ANJOU_DCE_NOT_ARC_07002_Notice architecturale.pdf') == 'NOTICE'
+    assert A.classer('DCE/Admin/Acte spécial sous-traitance rang 1.pdf') == 'FORMULAIRE'
+    assert A.classer('DCE/Pièces écrites/659_ANJOU_DCE_NOT_OPC_22001_Calendrier directeur.pdf') in ('NOTICE', 'PLANNING')
+    lots = [{'numero': '6', 'intitule': 'Courants forts/faibles, SSI et GTB'}, {'numero': '7', 'intitule': 'CVC / plomberie – sanitaires'},
+            {'numero': '4', 'intitule': 'Peinture Parcs Milton et Montholon'}, {'numero': '5', 'intitule': 'Electricité Parcs Milton et Montholon'}]
+    assert A.lot_par_corps_etat('Plans lots techniques/04_Electricité CFO Cfa Sureté SSI GTB/plan.pdf', lots) == '6'
+    assert A.lot_par_corps_etat('Plans lots techniques/03_Plomberies sanitaires/Plan R+1.pdf', lots) == '7'
+    assert A.lot_par_corps_etat('DCE Milton/PE/Admin/plan.pdf', lots) is None      # « Milton » est dans deux intitulés
