@@ -197,6 +197,29 @@ function pfAnalyseV2(){
  }
  return tete+bandeau+tabs+corps+`<p class="pf-note">${esc(an.avertissement||'')}</p>`;
 }
+// Lectures IA du DCE (fiche du lot, consignes du mémoire, Q/R) : chaque élément cite la pièce et la page
+const pfIALect={},pfIAChargees={};
+const PF_IA_SECTIONS={fiche_lot:[['perimetre','Périmètre du lot'],['equipements','Principaux équipements'],['marques_imposees','Marques et références'],['exigences','Exigences, normes, essais'],['interfaces','Interfaces avec les autres lots'],['points_attention','Points d’attention']],
+ regles_memoire:[['forme','Forme'],['plan_impose','Plan imposé'],['contenu_attendu','Contenu attendu']],qr_lot:[['qr','Ce que changent les questions-réponses']]};
+function pfIACharger(id){if(pfIAChargees[id])return;pfIAChargees[id]=true;
+ sieJson('/api/ia/'+encodeURIComponent(id)+'/analyses').then(r=>{for(const x of r.analyses||[])pfIALect[id+'|'+x.tache+'|'+(x.lot||'')]=x;if(state.view==='analyse')render()}).catch(()=>{})}
+async function pfIALire(tache,lot,forcer){
+ const id=sieCurrentId(),k=id+'|'+tache+'|'+(lot||'');
+ pfIALect[k]={...(pfIALect[k]||{}),encours:true,erreur:''};render();
+ try{const r=await sieJson('/api/ia/'+encodeURIComponent(id)+'/analyse/'+tache,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lot:lot||null,forcer:!!forcer})});pfIALect[k]=r;
+  if(!r.cache)toast('Lecture IA terminée : '+r.extraits+' extrait(s) envoyé(s).')}
+ catch(e){pfIALect[k]={...(pfIALect[k]||{}),encours:false,erreur:e.message}}
+ render();
+}
+function pfIABloc(tache,lot,libelleBouton){
+ const id=sieCurrentId();pfIACharger(id);
+ const r=pfIALect[id+'|'+tache+'|'+(lot||'')]||{};
+ const bouton=`<button class="btn sm ${r.resultat?'ghost':'primary'}" ${r.encours?'disabled':''} onclick="pfIALire('${tache}',${pfJs(lot||'')},${!!r.resultat})">${r.encours?'<span class="pf-spin"></span> Lecture en cours…':r.resultat?'↻ Relire':'✦ '+libelleBouton}</button>`;
+ const pied=r.resultat?`<div class="pf-note">Lu par ${esc(r.modele||'l’IA')} le ${esc(new Date(r.date).toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'}))} · ${r.extraits} extrait(s) des pièces de l’acheteur, sans prix${r.controle&&r.controle.elements_ecartes_sans_source?` · ${r.controle.elements_ecartes_sans_source} élément(s) écarté(s) faute de source`:''}. À vérifier dans les pièces.</div>`:'';
+ const corps=r.resultat?PF_IA_SECTIONS[tache].map(([k,l])=>{const arr=r.resultat[k]||[];if(!arr.length)return '';
+   return `<h4 class="pf-h4">${l}</h4>${arr.map(x=>`<div class="pf-regle">${x.num?`<b>Q/R n°${esc(x.num)}</b> `:''}${x.impact&&x.impact!=='aucun'?`<span class="badge ${x.impact==='chiffrage'?'amber':'blue'}">${esc(x.impact)}</span> `:''}${esc(x.texte)} ${x.a_verifier?`<span class="badge red" title="Chiffre absent de l’extrait cité">${esc(x.a_verifier.join(', '))} à vérifier</span> `:''}${(x.sources||[]).map(z=>sieSrc({source:z.source,page:z.page})).join(' ')}</div>`).join('')}`}).join('')||'<p class="muted">L’IA n’a rien trouvé de sourcé dans les extraits.</p>':'';
+ return `<div class="pf-ia-bloc"><div class="pf-ia-tete"><span class="pf-ia-marque">✦ IA</span>${bouton}</div>${r.erreur?`<div class="pf-warn">${esc(r.erreur)}</div>`:''}${corps}${pied}</div>`;
+}
 // Clauses financières et pénalités du CCAP : valeur repérée + phrase source, à confirmer dans la pièce
 function pfClauses(an){
  const cl=an.clauses;
@@ -216,7 +239,7 @@ function pfReglesMemoire(an){
  const bloc=(t,arr)=>arr.length?`<h4 class="pf-h4">${t}</h4>${arr.map(x=>`<div class="pf-regle">« ${esc(x.texte)} » ${sieSrc({source:x.source,page:x.page,extrait:x.texte})}</div>`).join('')}`:'';
  const tete=pages&&pages.statut==='extrait'?`<div class="pf-pill">Limite : <b>${esc(pages.valeur)}</b> ${sieSrc(pages)}</div>`:'';
  return pfCarte('Consignes pour le mémoire technique','Phrases du RC et du cadre de réponse qui encadrent le mémoire. Elles serviront de plan et de liste de contrôle à l’étape Mémoire technique.','',
-  r.length||tete?`<div class="card-body">${tete}${bloc('Forme',forme)}${bloc('Contenu attendu',contenu)}</div>`:pfVide('Aucune consigne repérée dans le RC : vérifier s’il existe un cadre de réponse ou une trame imposée.'));
+  `<div class="card-body">${tete}${bloc('Forme',forme)}${bloc('Contenu attendu',contenu)}${r.length||tete?'':'<p class="muted">Aucune consigne repérée par les règles : l’IA peut relire le RC et le cadre de réponse.</p>'}${pfIABloc('regles_memoire','','Relire le RC avec l’IA')}</div>`);
 }
 // Onglet « Lot retenu » : tout ce que le DCE dit du ou des lots auxquels SIE répond
 function pfLotRetenu(id,an,al,qr){
@@ -242,7 +265,9 @@ function pfLotRetenu(id,an,al,qr){
    ['Pièces écrites du lot',ecrits.length?ecrits.map(x=>`<div>${fichier(x)} <span class="muted">· ${esc(x.type_libelle)}${x.lot_deduit?' (lot déduit)':''}</span></div>`).join(''):'<span class="badge amber">Aucune pièce propre au lot</span> les pièces communes s’appliquent'],
    ['Plans du lot',plans.length?`${plans.length} plan(s) <button class="btn sm ghost" onclick="state.pfDceFiltre={q:'',lot:'${lc}',type:'PLAN'};go('dce')">Voir dans Pièces du DCE →</button>`:'—'],
    ['Questions-réponses',qrs.length?`${qrs.length} question(s) citant ce lot <button class="btn sm ghost" onclick="pfAnaOnglet='qr';render()">Lire →</button>`:'Aucune question ne cite ce lot']];
-  return pfCarte(esc(l.numero)+(l.intitule&&!(l.sous_lots&&l.sous_lots.length)?' — '+esc(l.intitule):''),'Ce que le DCE prévoit pour ce lot. La synthèse du CCTP (périmètre, équipements, exigences) viendra ici.','',`<div class="table-wrap"><table class="pf-kv">${lignes.map(([k,v])=>`<tr><th>${k}</th><td colspan="2">${v}</td></tr>`).join('')}</table></div>`);
+  return pfCarte(esc(l.numero)+(l.intitule&&!(l.sous_lots&&l.sous_lots.length)?' — '+esc(l.intitule):''),'Ce que le DCE prévoit pour ce lot.','',`<div class="table-wrap"><table class="pf-kv">${lignes.map(([k,v])=>`<tr><th>${k}</th><td colspan="2">${v}</td></tr>`).join('')}</table></div>`)
+   +pfCarte('Fiche du lot '+esc(lc)+' d’après le CCTP','Périmètre, équipements, marques imposées, exigences, interfaces et points d’attention, lus par l’IA dans le CCTP du lot. Chaque ligne renvoie à sa page.','',`<div class="card-body">${pfIABloc('fiche_lot',lc,'Lire le CCTP du lot avec l’IA')}</div>`)
+   +pfCarte('Questions-réponses du lot '+esc(lc),'Une phrase par Q/R : ce que la réponse change, et son impact.','',`<div class="card-body">${pfIABloc('qr_lot',lc,'Résumer les Q/R avec l’IA')}</div>`);
  }).join('');
 }
 async function pfStatutAlerte(aid,statut){await sieAlerteStatut(aid,statut);delete pfResume[sieCurrentId()];render()}

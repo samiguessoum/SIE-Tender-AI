@@ -1,0 +1,65 @@
+"""Lectures IA du DCE : sélection des extraits, contrôle des sources et des chiffres (sans réseau)."""
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import analyse_ia as I  # noqa: E402
+
+CCTP = ["Article 1 – Objet. Le présent lot comprend la fourniture et la pose de l'installation électrique courants forts et courants faibles. "
+        "Le TGBT sera de marque Schneider type Prisma ou équivalent. Il est prévu 120 blocs autonomes d'éclairage de sécurité.",
+        "Article 5 – Limites de prestations. Les réservations sont à la charge du lot gros œuvre. Les essais COPREC sont à réaliser."]
+INVENTAIRE = [{'relpath': 'DCE/CCTP lot 6.pdf', 'type': 'CCTP', 'lot': '6'}, {'relpath': 'DCE/CCTP lot 7.pdf', 'type': 'CCTP', 'lot': '7'},
+              {'relpath': 'DCE/DPGF lot 6.xlsx', 'type': 'DPGF', 'lot': '6'}]
+
+
+class Faux:
+    nom, modele = 'faux', 'faux-1'
+
+    def __init__(self, reponse):
+        self.reponse, self.demandes = reponse, []
+
+    def generer(self, systeme, utilisateur):
+        self.demandes.append(utilisateur)
+        return {'texte': self.reponse, 'modele': self.modele, 'usage': {'total_tokens': 10}}
+
+
+def pages_de(rel):
+    return CCTP if rel == 'DCE/CCTP lot 6.pdf' else ['Lot 7 : chauffage, ventilation. ' * 20] if 'lot 7' in rel else ['Prix 1 000 €']
+
+
+def test_selection_limitee_au_cctp_du_lot_sans_prix():
+    ex = I.selectionner('fiche_lot', INVENTAIRE, '6', pages_de)
+    assert ex and {e['source'] for e in ex} == {'DCE/CCTP lot 6.pdf'}          # ni le CCTP du lot 7, ni la DPGF
+
+
+def test_elements_sans_source_ecartes_et_chiffres_inventes_signales():
+    ex = I.selectionner('fiche_lot', INVENTAIRE, '6', pages_de)
+    rep = json.dumps({'perimetre': [{'texte': 'Courants forts et faibles', 'sources': ['S1']}],
+                      'equipements': [{'texte': '120 blocs autonomes', 'sources': ['S1']}, {'texte': '300 prises', 'sources': ['S1']}],
+                      'marques_imposees': [{'texte': 'TGBT Schneider Prisma ou équivalent', 'sources': ['S1']}],
+                      'interfaces': [{'texte': 'Réservations au lot gros œuvre', 'sources': []}]})
+    f = Faux('```json\n' + rep + '\n```')
+    r = I.executer(f, 'fiche_lot', ex, '6', 'Courants forts/faibles')
+    eq = r['resultat']['equipements']
+    assert 'a_verifier' not in eq[0] and eq[1]['a_verifier'] == ['300']
+    assert r['resultat']['interfaces'] == [] and r['controle']['elements_ecartes_sans_source'] == 1
+    assert r['resultat']['marques_imposees'][0]['sources'][0] == {'source': 'DCE/CCTP lot 6.pdf', 'page': 1}
+    assert 'Prix 1 000' not in f.demandes[0] and 'Lot concerné : 6' in f.demandes[0]
+
+
+def test_qr_du_lot_et_reponse_illisible():
+    qr = [{'num': 1, 'question': 'Lot 6 : quelle marque pour le SSI ?', 'reponse': 'Marque libre.', 'source': 'QR.xls', 'page': 1},
+          {'num': 2, 'question': 'Lot 2 : faux plafonds ?', 'reponse': 'Voir CCTP.', 'source': 'QR.xls', 'page': 1}]
+    ex = I.selectionner('qr_lot', [], '6', pages_de, qr, {'1': ['6'], '2': ['2']})
+    assert [e['num'] for e in ex] == ['1']
+    try:
+        I.executer(Faux('pas de json'), 'qr_lot', ex, '6')
+        assert False
+    except RuntimeError:
+        pass
+    try:
+        I.executer(Faux('{}'), 'fiche_lot', [], '6')
+        assert False
+    except ValueError:
+        pass

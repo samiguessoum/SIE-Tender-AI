@@ -207,3 +207,8 @@ a.pf-lien{color:#1f4e8c;text-decoration:none}a.pf-lien:hover{text-decoration:und
 
 .pf-h4{margin:12px 0 6px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#6b7686}
 .pf-regle{padding:7px 0;border-bottom:1px solid #eef1f5;font-size:13px;line-height:1.5;color:#2c3a52}.pf-regle:last-child{border-bottom:0}
+
+.pf-ia-bloc{margin-top:12px;padding:12px 14px;border:1px solid #dcd6f5;border-radius:12px;background:linear-gradient(180deg,#fbfaff,#fff)}
+.pf-ia-tete{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.pf-ia-marque{font-size:11px;font-weight:700;letter-spacing:.08em;color:#5b45c4;background:#efebff;padding:3px 8px;border-radius:999px}
+.pf-tabs{flex-wrap:wrap}

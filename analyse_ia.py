@@ -1,0 +1,199 @@
+"""Analyse du DCE assistée par IA : trois lectures ciblées, toujours sourcées.
+
+1. fiche_lot      : ce que le CCTP du lot retenu demande (périmètre, équipements, marques imposées, exigences, interfaces).
+2. regles_memoire : forme, plan imposé et contenu attendu du mémoire technique (RC et cadre de réponse).
+3. qr_lot         : une phrase par question-réponse qui concerne le lot, et son impact.
+
+Principes (mêmes règles que la rédaction du mémoire) :
+- Seuls des extraits des pièces écrites de l'acheteur sont envoyés (RC, cadre de réponse, CCTP/CCTC, Q/R) :
+  jamais de prix, de DPGF, de devis ni de pièce de candidature de SIE.
+- Chaque élément renvoyé doit citer au moins un extrait [Sn] réellement envoyé ; sinon il est écarté.
+- Un chiffre absent des extraits cités est signalé « à vérifier ».
+- Le résultat est mis en cache : même lot + mêmes extraits = pas de nouvel appel.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+
+import redaction_ia
+
+TACHES = {
+    'fiche_lot': {
+        'titre': 'Fiche du lot (CCTP)',
+        'types': ('CCTP', 'CCTC'),
+        'requetes': [
+            "objet des travaux périmètre consistance des travaux du présent lot",
+            "limites de prestations travaux à la charge du présent lot travaux exclus à la charge des autres lots interfaces",
+            "matériel marque référence type ou équivalent fabricant gamme imposée",
+            "tableau général basse tension armoire distribution éclairage prises courants faibles SSI alarme incendie GTB contrôle d'accès",
+            "prescriptions particulières exigences normes NF C 15-100 conformité",
+            "essais autocontrôles réception mise en service DOE dossier des ouvrages exécutés formation",
+            "contraintes de site occupé horaires phasage nuisances coactivité",
+            "dépose existant démolition réemploi évacuation déchets",
+        ],
+        'k': 5,
+        'consigne': """Lis les extraits du CCTP et produis la fiche du lot pour l'équipe qui chiffre et rédige la réponse.
+Réponds UNIQUEMENT en JSON valide, sans texte autour, au format :
+{"perimetre": [...], "equipements": [...], "marques_imposees": [...], "exigences": [...], "interfaces": [...], "points_attention": [...]}
+Chaque élément de liste est un objet {"texte": "phrase courte et précise", "sources": ["S3", "S7"]}.
+- perimetre : ce que le lot doit réaliser (ouvrages, zones, nature des travaux).
+- equipements : principaux équipements et ouvrages à fournir et poser, avec les quantités si les extraits les donnent.
+- marques_imposees : marques, gammes ou références imposées ou citées « ou équivalent » (préciser lequel des deux).
+- exigences : normes, performances, essais, documents à fournir, garanties.
+- interfaces : ce qui est à la charge des autres lots ou en coordination avec eux.
+- points_attention : contraintes qui coûtent ou qui risquent (site occupé, travaux de nuit, phasage, dépose, délais).
+Au plus 10 éléments par liste, les plus importants d'abord. N'écris rien qui ne soit pas dans les extraits.""",
+    },
+    'regles_memoire': {
+        'titre': 'Consignes du mémoire technique',
+        'types': ('RC', 'CRT', 'RC_ANNEXE'),
+        'requetes': [
+            "mémoire technique contenu pièces de l'offre le candidat devra",
+            "nombre de pages maximum format police taille caractères annexes",
+            "cadre de réponse trame imposée plan du mémoire chapitres",
+            "critères sous-critères valeur technique méthodologie moyens planning sera apprécié",
+        ],
+        'k': 6,
+        'consigne': """Lis les extraits du règlement de consultation et du cadre de réponse et dresse les consignes du mémoire technique.
+Réponds UNIQUEMENT en JSON valide, sans texte autour, au format :
+{"forme": [...], "plan_impose": [...], "contenu_attendu": [...]}
+Chaque élément est un objet {"texte": "consigne courte et précise", "sources": ["S2"]}.
+- forme : nombre de pages, format, police, annexes autorisées, format de fichier, signature.
+- plan_impose : chapitres ou trame imposés, dans l'ordre (vide si aucun plan n'est imposé).
+- contenu_attendu : ce que l'acheteur veut lire, critère par critère (ce qui sera apprécié).
+N'écris rien qui ne soit pas dans les extraits ; si une liste n'a rien, laisse-la vide.""",
+    },
+    'qr_lot': {
+        'titre': 'Questions-réponses du lot',
+        'types': ('QR',),
+        'requetes': [],
+        'k': 0,
+        'consigne': """Voici des questions-réponses publiées par l'acheteur. Pour chacune, résume en une phrase ce que la réponse change pour l'entreprise, et classe son impact.
+Réponds UNIQUEMENT en JSON valide, sans texte autour, au format :
+{"qr": [{"num": "12", "texte": "une phrase", "impact": "chiffrage|technique|planning|administratif|aucun", "sources": ["S4"]}]}
+La source est l'extrait [Sn] qui contient la question-réponse. Une réponse qui se contente de renvoyer au DCE a l'impact « aucun ».""",
+    },
+}
+
+SYSTEME = """Tu assistes le service études de SIE, entreprise d'électricité (courants forts, courants faibles, sécurité incendie) qui répond à des marchés publics de travaux.
+Tu lis des extraits de pièces du dossier de consultation, numérotés [S1], [S2]… Règles impératives :
+1. Utilise UNIQUEMENT ces extraits. Chaque élément cite le ou les extraits d'où il vient.
+2. N'invente aucun chiffre, quantité, marque, norme ou délai. Recopie-les tels qu'ils figurent dans l'extrait.
+3. Sois bref et factuel, en français. Pas de conseil commercial."""
+
+CHIFFRE = re.compile(r'(?<![\w])(\d{1,3}(?:[  ]\d{3})+|\d+(?:[,.]\d+)?)')
+
+
+def selectionner(tache: str, inventaire: list[dict], lot: str | None, pages_de, qr_items: list | None = None,
+                 lots_qr: dict | None = None, plafond: int = 26000) -> list[dict]:
+    """Extraits à envoyer. inventaire : pièces de l'analyse (types et lots déjà corrigés) ; pages_de(relpath) → pages."""
+    t = TACHES[tache]
+    if tache == 'qr_lot':
+        extraits = []
+        for q in qr_items or []:
+            lots = (lots_qr or {}).get(str(q.get('num')), [])
+            if lot and lots and lot not in lots:
+                continue
+            texte = f"Q/R n°{q.get('num')} — Question : {q.get('question') or ''} Réponse : {q.get('reponse') or ''}"
+            extraits.append({'texte': redaction_ia.analyse_dce.norm(texte)[:1200], 'source': q.get('source'), 'page': q.get('page'),
+                             'num': str(q.get('num'))})
+            if sum(len(e['texte']) for e in extraits) > plafond:
+                break
+        return extraits
+    pieces = [e for e in inventaire if e['type'] in t['types'] and not e.get('doublon_de') and not e.get('ancienne_version')]
+    if tache == 'fiche_lot' and lot:
+        propres = [e for e in pieces if str(e.get('lot') or '') == lot]
+        pieces = propres or [e for e in pieces if not e.get('lot')]
+    extraits = []
+    for e in pieces:
+        extraits += redaction_ia.decouper(pages_de(e['relpath']), e['relpath'], 'dce')
+    if not extraits:
+        return []
+    index = redaction_ia.IndexBM25(extraits)
+    choisis, vus = [], set()
+    for q in t['requetes']:
+        for x in index.chercher(q, k=t['k']):
+            cle = (x['source'], x['page'], x['texte'][:80])
+            if cle not in vus:
+                vus.add(cle)
+                choisis.append(x)
+    if not t['requetes']:
+        choisis = extraits
+    sortie, total = [], 0
+    for x in choisis:
+        if total + len(x['texte']) > plafond:
+            break
+        total += len(x['texte'])
+        sortie.append({k: x[k] for k in ('texte', 'source', 'page')})
+    return sortie
+
+
+def demande(tache: str, extraits: list[dict], lot: str | None, intitule_lot: str = '') -> str:
+    blocs = [f"[S{i}] {e['source'].rsplit('/', 1)[-1]} — page {e['page']}\n{e['texte']}" for i, e in enumerate(extraits, 1)]
+    tete = f"Lot concerné : {lot} {intitule_lot}".strip() if lot else 'Marché non alloti ou lot non précisé.'
+    return f"{tete}\n\n{TACHES[tache]['consigne']}\n\nEXTRAITS :\n\n" + '\n\n'.join(blocs)
+
+
+def empreinte(tache: str, extraits: list[dict], lot: str | None, modele: str) -> str:
+    h = hashlib.sha256()
+    h.update(json.dumps([tache, lot, modele, [(e['source'], e['page'], e['texte']) for e in extraits]], ensure_ascii=False).encode())
+    return h.hexdigest()
+
+
+def _json(texte: str) -> dict:
+    t = texte.strip()
+    t = re.sub(r'^```(?:json)?\s*|\s*```$', '', t)
+    debut, fin = t.find('{'), t.rfind('}')
+    if debut < 0 or fin < 0:
+        raise ValueError("Réponse de l'IA illisible (JSON attendu)")
+    return json.loads(t[debut:fin + 1])
+
+
+def verifier(donnees: dict, extraits: list[dict]) -> tuple[dict, dict]:
+    """Garde les éléments qui citent un extrait envoyé ; signale les chiffres absents des extraits cités."""
+    propre, ecartes, suspects = {}, 0, 0
+    for cle, liste in donnees.items():
+        if not isinstance(liste, list):
+            continue
+        garde = []
+        for el in liste[:15]:
+            if not isinstance(el, dict) or not str(el.get('texte') or '').strip():
+                continue
+            ids = [int(m) for s in (el.get('sources') or []) for m in re.findall(r'\d+', str(s))]
+            ids = [n for n in ids if 1 <= n <= len(extraits)]
+            if not ids:
+                ecartes += 1
+                continue
+            texte = re.sub(r'\s*\[S\d+\]', '', str(el['texte'])).strip()[:400]
+            cites = ' '.join(extraits[n - 1]['texte'] for n in ids)
+            nombres = {re.sub(r'[\s ]', '', n).replace(',', '.') for n in CHIFFRE.findall(cites)}
+            douteux = [n for n in CHIFFRE.findall(texte) if re.sub(r'[\s ]', '', n).replace(',', '.') not in nombres
+                       and not (len(n) == 1)]
+            suspects += bool(douteux)
+            sortie = {'texte': texte, 'sources': [{'source': extraits[n - 1]['source'], 'page': extraits[n - 1]['page']} for n in dict.fromkeys(ids)]}
+            if douteux:
+                sortie['a_verifier'] = douteux[:5]
+            for k in ('num', 'impact'):
+                if el.get(k) is not None:
+                    sortie[k] = str(el[k])[:20]
+            garde.append(sortie)
+        propre[cle] = garde
+    return propre, {'elements_ecartes_sans_source': ecartes, 'elements_avec_chiffre_a_verifier': suspects}
+
+
+def executer(fournisseur, tache: str, extraits: list[dict], lot: str | None, intitule_lot: str = '') -> dict:
+    if not extraits:
+        raise ValueError({'fiche_lot': "Aucun CCTP lisible pour ce lot.", 'regles_memoire': "Aucun RC ni cadre de réponse lisible.",
+                          'qr_lot': "Aucune question-réponse pour ce lot."}[tache])
+    texte_demande = demande(tache, extraits, lot, intitule_lot)
+    r = fournisseur.generer(SYSTEME, texte_demande)
+    try:
+        donnees = _json(r['texte'])
+    except (ValueError, json.JSONDecodeError):
+        raise RuntimeError("L'IA n'a pas renvoyé un résultat exploitable. Relancer.")
+    propre, controle = verifier(donnees, extraits)
+    return {'tache': tache, 'titre': TACHES[tache]['titre'], 'lot': lot, 'resultat': propre, 'controle': controle,
+            'modele': r.get('modele'), 'fournisseur': getattr(fournisseur, 'nom', ''), 'usage': r.get('usage', {}),
+            'extraits': len(extraits), 'caracteres_envoyes': len(texte_demande)}

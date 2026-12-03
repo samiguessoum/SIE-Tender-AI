@@ -31,6 +31,7 @@ import analyse_dce
 import dpgf_acheteur
 import controle_final
 import redaction_ia
+import analyse_ia
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get('SIE_DATA_DIR', ROOT / 'data')).resolve()
@@ -109,6 +110,9 @@ def setup():
         # Informations de l'analyse corrigées ou validées à la main (la valeur lue dans le DCE reste dans le résultat brut)
         cx.execute('CREATE TABLE IF NOT EXISTS champs_valides (consultation TEXT NOT NULL, champ TEXT NOT NULL, valeur TEXT, '
                    'verifie INTEGER NOT NULL DEFAULT 0, auteur TEXT NOT NULL DEFAULT \'\', updated TEXT NOT NULL, PRIMARY KEY (consultation, champ))')
+        # Lectures IA du DCE (fiche du lot, consignes du mémoire, Q/R) : résultat vérifié, mis en cache par empreinte des extraits
+        cx.execute('CREATE TABLE IF NOT EXISTS ia_analyses (id INTEGER PRIMARY KEY AUTOINCREMENT, consultation TEXT NOT NULL, tache TEXT NOT NULL, '
+                   'lot TEXT NOT NULL DEFAULT \'\', empreinte TEXT NOT NULL, resultat TEXT NOT NULL, created TEXT NOT NULL)')
         # Corrections manuelles du classement des pièces du DCE (type et/ou lot), réappliquées à chaque analyse
         cx.execute('CREATE TABLE IF NOT EXISTS pieces_corrections (consultation TEXT NOT NULL, relpath TEXT NOT NULL, type TEXT, lot TEXT, '
                    'auteur TEXT NOT NULL DEFAULT \'\', created TEXT NOT NULL, PRIMARY KEY (consultation, relpath))')
@@ -1078,6 +1082,72 @@ async def ia_rediger(consultation: str, request: Request):
                                                'caracteres_envoyes': resultat['caracteres_envoyes'], 'usage': resultat['usage'],
                                                'chiffres_non_sources': len(resultat['controle']['chiffres_non_sources'])})
     return resultat
+
+
+@app.post('/api/ia/{consultation}/analyse/{tache}')
+async def ia_analyse(consultation: str, tache: str, request: Request):
+    # Lecture IA ciblée du DCE. Seuls des extraits des pièces écrites de l'acheteur sont envoyés (jamais prix, DPGF ni candidature).
+    safe_id(consultation)
+    if tache not in analyse_ia.TACHES:
+        raise HTTPException(404, 'Lecture inconnue')
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    lot = re.sub(r'[^0-9A-Za-z.]', '', str(body.get('lot') or ''))[:12] or None
+    forcer = bool(body.get('forcer'))
+    with db() as cx:
+        an = cx.execute('SELECT resultat FROM analyses WHERE consultation=? ORDER BY id DESC LIMIT 1', (consultation,)).fetchone()
+        docs = {r['relpath']: dict(r) for r in cx.execute("SELECT * FROM documents WHERE consultation=? AND category='dce'", (consultation,)).fetchall()}
+    if not an:
+        raise HTTPException(409, "Lancer d'abord l'analyse du DCE.")
+    resultat = json.loads(an['resultat'])
+    lecteur = analyse_dce.Lecteur(DATA / 'texte')
+    pages_de = lambda rel: lecteur.pages(docs[rel]) if rel in docs else []
+    lots_qr = {str(v['question']): [str(x) for x in v.get('lots') or []] for v in resultat.get('vigilances_qr') or []}
+    qr = list(resultat.get('questions_reponses') or [])
+    if tache == 'qr_lot':
+        rang = lambda q: (0 if lot and lot in lots_qr.get(str(q.get('num')), []) else 1 if str(q.get('num')) in lots_qr else 2)
+        qr.sort(key=rang)
+    extraits = analyse_ia.selectionner(tache, resultat.get('inventaire') or [], lot, pages_de, qr, lots_qr)
+    intitule = next((l.get('intitule') or '' for l in (resultat['fiche'].get('lots') or {}).get('valeur') or []
+                     if str(l.get('code') or '') == str(lot or '')), '')
+    fournisseur = _ia()
+    modele = getattr(fournisseur, 'modele', '') if fournisseur else ''
+    empreinte = analyse_ia.empreinte(tache, extraits, lot, modele)
+    if not forcer:
+        with db() as cx:
+            r = cx.execute('SELECT resultat, created FROM ia_analyses WHERE consultation=? AND tache=? AND lot=? AND empreinte=? ORDER BY id DESC LIMIT 1',
+                           (consultation, tache, lot or '', empreinte)).fetchone()
+        if r:
+            return {**json.loads(r['resultat']), 'cache': True, 'date': r['created']}
+    if fournisseur is None:
+        raise HTTPException(503, "IA non configurée : ajouter OPENAI_API_KEY dans ~/SIE_data/ia.env puis relancer.")
+    try:
+        sortie = await asyncio.to_thread(analyse_ia.executer, fournisseur, tache, extraits, lot, intitule)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(502, str(exc))
+    except Exception as exc:
+        raise HTTPException(502, f"Appel à l'IA impossible : {exc}")
+    ts = timestamp()
+    with LOCK, db() as cx:
+        cx.execute('INSERT INTO ia_analyses(consultation,tache,lot,empreinte,resultat,created) VALUES (?,?,?,?,?,?)',
+                   (consultation, tache, lot or '', empreinte, json.dumps(sortie, ensure_ascii=False), ts))
+    journaliser(consultation, 'ia_analyse', {'tache': tache, 'lot': lot, 'modele': sortie['modele'], 'extraits': sortie['extraits'],
+                                             'caracteres_envoyes': sortie['caracteres_envoyes'], 'usage': sortie['usage'], **sortie['controle']})
+    return {**sortie, 'cache': False, 'date': ts}
+
+
+@app.get('/api/ia/{consultation}/analyses')
+def ia_analyses(consultation: str):
+    # Dernier résultat de chaque lecture IA (par tâche et par lot)
+    safe_id(consultation)
+    with db() as cx:
+        rows = cx.execute('SELECT tache, lot, resultat, created FROM ia_analyses WHERE id IN '
+                          '(SELECT MAX(id) FROM ia_analyses WHERE consultation=? GROUP BY tache, lot)', (consultation,)).fetchall()
+    return {'analyses': [{**json.loads(r['resultat']), 'date': r['created']} for r in rows]}
 
 
 @app.get('/api/ia/{consultation}/redactions')
