@@ -307,6 +307,48 @@ function pfFicheChamp(k,label,opts={}){
 function pfFicheOuiNon(k,label){const f=ficheData(),v=f[k]||'verifier';return `<div class="pf-f"><span>${label}</span><div class="pf-seg sm">${[['oui','Oui'],['non','Non'],['verifier','À vérifier']].map(([x,l])=>`<button type="button" class="${v===x?'on':''}" onclick="ficheSet('${k}','${x}');render()">${l}</button>`).join('')}</div></div>`}
 const PF_FICHE_CHAMPS=['intitule','reference','objet','lieu','dateLimite','questions','visiteDate','acheteur','moe','architecte','sps','ssi'];
 function pfFicheCompteur(){const f=ficheData(),n=PF_FICHE_CHAMPS.filter(k=>String(f[k]||'').trim()).length;const el=document.getElementById('pf-fiche-n');if(el)el.textContent=n+'/'+PF_FICHE_CHAMPS.length;sieQueueSave()}
+// Métier de SIE : sert à signaler les lots qui la concernent (modifiable dans Paramètres › Système)
+const PF_METIER_DEFAUT='électricité, électrique, CFO, CFA, courants forts, courants faibles, courant fort, courant faible, SSI, sécurité incendie, détection incendie, alarme, GTB, GTC, éclairage, relamping, sûreté, contrôle d’accès, vidéo, VDI, câblage, IRVE, bornes de recharge, photovoltaïque, électrification';
+function pfEstLotSIE(intitule){const n=x=>String(x||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase();
+ const mots=(sieSettings.metierSIE||PF_METIER_DEFAUT).split(',').map(x=>n(x).trim()).filter(Boolean);const t=' '+n(intitule).replace(/[^a-z0-9]+/g,' ')+' ';
+ return mots.some(m=>t.includes(' '+m.replace(/[^a-z0-9]+/g,' ').trim()+' ')||(m.length>5&&t.includes(m.replace(/[^a-z0-9]+/g,' ').trim())))}
+const PF_MOTIFS_NOGO=['Hors métier SIE','Capacité financière insuffisante','Qualification exigée manquante','Délai de réponse trop court','Charge de travail','Risque technique ou contractuel','Prix non compétitif attendu','Autre'];
+function pfLotsCarte(id,f){
+ const caSeuils=((((sieAnalyses[id]||{}).analyse||{}).alertes||[]).find(x=>x.seuils)||{}).seuils||{};
+ const nbSIE=f.lots.filter(l=>pfEstLotSIE(l.intitule)).length,nbRet=f.lots.filter(l=>l.retenu).length;
+ const liste=f.lots.length?`<div class="table-wrap"><table class="pf-table"><thead><tr><th style="width:80px">Répondre</th><th style="width:110px">Lot</th><th>Intitulé</th><th class="right" style="width:150px">CA minimum</th></tr></thead><tbody>${f.lots.map((l,i)=>{const sie=pfEstLotSIE(l.intitule),seuil=caSeuils[l.code||String(l.numero||'').replace(/^\D+/,'').replace(/^0+(?=\d)/,'')];
+   return `<tr class="${l.retenu?'pf-sel':''} ${sie?'pf-lot-sie':''}"><td class="center"><input type="checkbox" class="pf-check-lg" ${l.retenu?'checked':''} onchange="ficheLot(${i},'retenu',this.checked);sieQueueSave();render()"></td><td class="nowrap"><b>${esc(l.numero)}</b></td><td>${esc(l.intitule)} ${sie?'<span class="badge green" title="Intitulé correspondant au métier de SIE">Lot SIE</span>':''}</td><td class="right muted">${seuil?Number(seuil).toLocaleString('fr-FR')+' € HT':'—'}</td></tr>`}).join('')}</tbody></table></div>`
+  :pfVide('Aucun lot trouvé par l’analyse : marché non alloti, ou lots à vérifier dans le RC.');
+ return pfCarte(`Lots du marché (${f.lots.length})`,f.lots.length?`${nbSIE} lot(s) dans le métier de SIE · ${nbRet} coché(s). Cochez les lots visés ; la décision porte sur cette sélection.`:'','',liste);
+}
+function pfDecisionCarte(id,f){
+ const ret=f.lots.filter(l=>l.retenu).map(l=>l.numero),d=f.decision||'';
+ const users=(sieSettings.users||[]).map(u=>[u.first,u.last].filter(Boolean).join(' ')).filter(Boolean);
+ const ed=state.pfDecisionEdit;
+ const resume=d?`<div class="pf-dec-res ${d==='GO'?'go':'nogo'}"><b>${esc(d)}</b>${d==='GO'&&f.decisionLots&&f.decisionLots.length?' sur '+esc(f.decisionLots.join(', ')):''}${f.decisionMotif?' — '+esc(f.decisionMotif):''}<div class="pf-sub muted">Décidé${f.decisionPar?' par '+esc(f.decisionPar):''}${f.decisionDate?' le '+esc(f.decisionDate):''}${f.decisionNote?' · « '+esc(f.decisionNote)+' »':''}</div></div>`:'<p class="muted">En attente : la direction décide après lecture de la fiche et de l’aide à la décision.</p>';
+ const form=ed?`<div class="pf-dec-form">
+   <div class="pf-dec-titre">${ed==='GO'?`GO sur ${ret.length?esc(ret.join(', ')):'<span class="pf-warn">aucun lot coché</span>'}`:'NO GO'}</div>
+   ${ed==='NO GO'?`<label class="pf-f"><span>Motif (obligatoire)</span><select class="field" id="pf-dec-motif"><option value="">— Choisir —</option>${PF_MOTIFS_NOGO.map(m=>`<option ${f.decisionMotif===m?'selected':''}>${m}</option>`).join('')}</select></label>`:''}
+   <label class="pf-f"><span>Décidé par</span><input class="field" id="pf-dec-par" list="pf-dec-users" value="${pfAttr(f.decisionPar||sieSettings.dernierDecideur||'')}" placeholder="Nom"><datalist id="pf-dec-users">${users.map(u=>`<option value="${pfAttr(u)}">`).join('')}</datalist></label>
+   <label class="pf-f"><span>Commentaire</span><input class="field" id="pf-dec-note" value="" placeholder="Conditions, points à vérifier…"></label>
+   <div class="pf-edit-actions"><button class="btn sm" onclick="state.pfDecisionEdit='';render()">Annuler</button><button class="btn sm ${ed==='GO'?'primary':'danger'}" onclick="pfDecisionValider('${ed}')">Enregistrer la décision</button></div></div>`:'';
+ return `<section class="card pf-card pf-decision ${d==='GO'?'go':d==='NO GO'?'nogo':''}"><div class="card-body"><div style="flex:1"><h3>Décision de la direction</h3>${resume}</div>
+  <div class="pf-seg lg">${[['GO','GO — répondre'],['NO GO','NO GO']].map(([x,l])=>`<button class="${d===x?'on':''} ${x==='GO'?'g':'r'}" onclick="state.pfDecisionEdit='${x}';render()">${l}</button>`).join('')}${d?`<button onclick="pfDecisionValider('')">Remettre en attente</button>`:''}</div></div>${form}
+  ${(f.decisions||[]).length>1?`<details class="pf-hist"><summary>Historique des décisions (${f.decisions.length})</summary>${f.decisions.slice().reverse().map(x=>`<div class="pf-sub">${esc(x.date)} — <b>${esc(x.decision||'En attente')}</b>${x.lots&&x.lots.length?' ('+esc(x.lots.join(', '))+')':''}${x.motif?' · '+esc(x.motif):''}${x.par?' · '+esc(x.par):''}${x.note?' · « '+esc(x.note)+' »':''}</div>`).join('')}</details>`:''}</section>`;
+}
+function pfDecisionValider(d){
+ const f=ficheData(),ret=f.lots.filter(l=>l.retenu).map(l=>l.numero);
+ const motif=d==='NO GO'?(document.getElementById('pf-dec-motif')||{}).value:'';
+ const par=((document.getElementById('pf-dec-par')||{}).value||'').trim(),note=((document.getElementById('pf-dec-note')||{}).value||'').trim();
+ if(d==='GO'&&f.lots.length&&!ret.length){alert('Cochez d’abord le ou les lots auxquels SIE répond.');return}
+ if(d==='NO GO'&&!motif){alert('Indiquez le motif du NO GO.');return}
+ if(d&&!par){alert('Indiquez qui prend la décision.');return}
+ const date=new Date().toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'});
+ Object.assign(f,{decision:d,decisionLots:d==='GO'?ret:[],decisionMotif:motif,decisionPar:par,decisionNote:note,decisionDate:d?date:''});
+ (f.decisions=f.decisions||[]).push({decision:d,lots:d==='GO'?ret:[],motif,par,note,date});
+ if(par)sieSettings.dernierDecideur=par;
+ state.pfDecisionEdit='';sieQueueSave();if(typeof sieSettingsPersist==='function')sieSettingsPersist();render();
+}
 function pfDecider(d){const f=ficheData();if(d!=='GO'&&f.lots.some(l=>l.retenu)&&!confirm('Les lots cochés seront décochés. Continuer ?'))return;f.decision=d;if(d!=='GO')f.lots.forEach(l=>l.retenu=false);f.decisionDate=d?new Date().toLocaleDateString('fr-FR'):'';sieQueueSave();render()}
 function pfFicheV2(){
  const id=sieCurrentId(),f=ficheData(),a=sieAnalyses[id];
@@ -315,11 +357,8 @@ function pfFicheV2(){
  const go=f.decision==='GO',nb=PF_FICHE_CHAMPS.filter(k=>String(f[k]||'').trim()).length;
  const vis=(sieSettings.visitors||[]).filter(v=>v.status!=='Inactif');
  const actions=`${a&&a.fiche_interface?`<button class="btn" onclick="go('analyse')">Vérifier dans l’analyse →</button>`:''}<button class="btn primary" onclick="fichePrint()">📄 Imprimer / PDF</button>`;
- const decision=`<section class="card pf-card pf-decision ${go?'go':f.decision==='NO GO'?'nogo':''}"><div class="card-body"><div><h3>Décision de la direction</h3><small>${f.decision?`Décision ${esc(f.decision)}${f.decisionDate?' du '+esc(f.decisionDate):''}.`:'Aucune décision automatique : la direction tranche après lecture de la fiche.'}</small></div>
-  <div class="pf-seg lg">${[['GO','GO — répondre'],['NO GO','NO GO'],['','En attente']].map(([d,l])=>`<button class="${(f.decision||'')===d?'on':''} ${d==='GO'?'g':d?'r':''}" onclick="pfDecider('${d}')">${l}</button>`).join('')}</div></div></section>`;
- const lots=pfCarte(`Lots du marché (${f.lots.length})`,go?'Cochez les lots auxquels SIE répond. Les autres restent listés pour l’analyse des interfaces.':'La sélection des lots s’ouvre après la décision GO.',`<button class="btn sm" onclick="ficheAddLot()">＋ Lot</button>`,
-  f.lots.length?`<div class="table-wrap"><table class="pf-table"><thead><tr><th style="width:70px">Répondre</th><th style="width:130px">N°</th><th>Intitulé exact</th><th></th></tr></thead><tbody>${f.lots.map((l,i)=>`<tr class="${l.retenu?'pf-sel':''}"><td class="center"><input type="checkbox" class="pf-check-lg" ${l.retenu?'checked':''} ${go?'':'disabled'} onchange="ficheLot(${i},'retenu',this.checked);sieQueueSave();render()"></td><td><input class="field" value="${pfAttr(l.numero)}" oninput="ficheLot(${i},'numero',this.value);sieQueueSave()"></td><td><input class="field" style="width:100%" value="${pfAttr(l.intitule)}" oninput="ficheLot(${i},'intitule',this.value);sieQueueSave()"></td><td class="right"><button class="btn sm ghost" title="Retirer" onclick="if(confirm('Retirer ce lot ?')){ficheRemoveLot(${i});sieQueueSave()}">✕</button></td></tr>`).join('')}</tbody></table></div>`
-  :pfVide('Aucun lot. Utilisez « Pré-remplir depuis l’analyse » ou ajoutez-les à la main.'));
+ const decision=pfDecisionCarte(id,f);
+ const lots=pfLotsCarte(id,f);
  return pfTete('Fiche de renseignement & GO / NO GO','Fiche selon le modèle SIE. Les informations viennent de l’analyse du DCE, où elles se vérifient et se corrigent ; ici on décide.',actions)
  +decision
  +`<div class="pf-split eq"><div>`

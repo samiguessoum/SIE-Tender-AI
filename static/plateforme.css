@@ -214,3 +214,10 @@ a.pf-lien{color:#1f4e8c;text-decoration:none}a.pf-lien:hover{text-decoration:und
 .pf-tabs{flex-wrap:wrap}
 
 .pf-lu .pf-lu-v{padding:8px 0 4px;line-height:1.5;color:#1f2a3d}
+
+.pf-lot-sie td:nth-child(2) b{color:#1c7c45}
+.pf-dec-res{margin-top:6px;font-size:14px}.pf-dec-res.go b{color:#1c7c45}.pf-dec-res.nogo b{color:#b42318}
+.pf-dec-form{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin:0 18px 16px;padding:12px;border:1px dashed #b9c6da;border-radius:10px;background:#f8fafd}
+.pf-dec-form .pf-f{min-width:200px;flex:1}.pf-dec-titre{width:100%;font-weight:700}
+.pf-hist{margin:0 18px 14px;font-size:12.5px}.pf-hist summary{cursor:pointer;color:#5b6676}
+.btn.danger{background:#b42318;color:#fff;border-color:#b42318}
