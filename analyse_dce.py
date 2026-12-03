@@ -504,7 +504,8 @@ def lots_cites(texte: str) -> list[str]:
 # --------------------------------------------------------------------------- analyse
 
 
-def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus: list[str] | None = None) -> dict:
+def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus: list[str] | None = None,
+             corrections: dict | None = None) -> dict:
     """documents : lignes de la table `documents` (id, relpath, filename, storepath, size, sha256)."""
     lecteur = Lecteur(cache_dir)
     corpus = Corpus()
@@ -518,6 +519,14 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
         t = classer(d['relpath'])
         e = {'id': d.get('id'), 'relpath': d['relpath'], 'type': t, 'type_libelle': TYPES[t][1],
              'lot': detecter_lot(d['relpath']), 'taille': d.get('size'), 'lu': False}
+        c = (corrections or {}).get(d['relpath'])
+        if c:   # correction faite à la main dans « Pièces du DCE » : elle prime sur le classement automatique
+            if c.get('type') in TYPES:
+                e['type'], e['type_libelle'] = c['type'], TYPES[c['type']][1]
+            if c.get('lot') is not None:
+                e['lot'] = c['lot'] or None
+                e['lot_force'] = True
+            e['corrige'] = True
         inventaire.append(e)
         if d.get('size') == 0:
             alertes.append({'categorie': 'Complétude DCE', 'priorite': 'haute', 'titre': 'Fichier vide dans le DCE',
@@ -906,7 +915,7 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
     simples = [l for l in lots if not l['parent'] and l.get('intitule') and l['intitule'] != A_VERIFIER]
     if len(simples) >= 2:
         for e in inventaire:
-            if not e['lot'] and e['type'] not in ('RC', 'CCAP', 'AE', 'QR', 'FORMULAIRE', 'RC_ANNEXE', 'PGC', 'ATTESTATION_VISITE'):
+            if not e['lot'] and not e.get('lot_force') and e['type'] not in ('RC', 'CCAP', 'AE', 'QR', 'FORMULAIRE', 'RC_ANNEXE', 'PGC', 'ATTESTATION_VISITE'):
                 e['lot'] = lot_par_corps_etat(e['relpath'], simples)
                 e['lot_deduit'] = bool(e['lot'])
     fiche['lots'] = {'valeur': lots_fiche, 'statut': 'extrait' if lots_fiche else 'a_verifier',

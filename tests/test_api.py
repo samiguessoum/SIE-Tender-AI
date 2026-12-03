@@ -257,3 +257,18 @@ def test_import_depuis_le_dossier_serveur(client):
     bilan = client.post('/api/files/AO78/import-serveur', json={'chemin': 'PALAIS', 'category': 'dce'}).json()
     assert bilan['fichiers'] == 2
     assert client.post('/api/files/AO78/import-serveur', json={'chemin': '../sie.db'}).status_code == 400
+
+
+def test_correction_manuelle_d_une_piece(client):
+    rc = 'Règlement de la consultation\nN° de procédure : CORR-1\n'.encode('utf-8')
+    assert client.post('/api/files/AO9/upload', files={'file': ('doc.txt', rc, 'text/plain')},
+                       data={'category': 'dce', 'relpath': 'DCE/Divers/doc.txt'}).status_code == 200
+    inv = client.post('/api/analyse/AO9').json()['analyse']['inventaire']
+    assert inv[0]['type'] == 'AUTRE'
+    assert client.post('/api/pieces/AO9/corrections', json={'relpath': 'DCE/Divers/doc.txt', 'type': 'INCONNU'}).status_code == 400
+    assert client.post('/api/pieces/AO9/corrections', json={'relpath': 'DCE/Absent.pdf', 'type': 'RC'}).status_code == 404
+    assert client.post('/api/pieces/AO9/corrections', json={'relpath': 'DCE/Divers/doc.txt', 'type': 'RC', 'lot': '6'}).status_code == 200
+    a = client.post('/api/analyse/AO9').json()['analyse']
+    assert a['inventaire'][0]['type'] == 'RC' and a['inventaire'][0]['lot'] == '6' and a['fiche']['reference']['valeur'] == 'CORR-1'
+    client.post('/api/pieces/AO9/corrections', json={'relpath': 'DCE/Divers/doc.txt', 'type': None, 'lot': None})
+    assert client.post('/api/analyse/AO9').json()['analyse']['inventaire'][0]['type'] == 'AUTRE'

@@ -184,3 +184,6 @@ a.btn{text-decoration:none}
 
 .pf-filtres{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 18px 10px}
 .pf-filtres input{flex:1 1 260px;min-width:200px}.pf-filtres select{flex:0 0 auto}
+
+.pf-edit-piece{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin:-2px 0 8px 46px;padding:10px 12px;border:1px dashed #b9c6da;border-radius:10px;background:#f8fafd}
+.pf-edit-piece .pf-f{min-width:220px}.pf-edit-actions{display:flex;gap:6px;margin-left:auto}

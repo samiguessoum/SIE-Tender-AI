@@ -106,6 +106,9 @@ def setup():
         # Dérogations formalisées du contrôle final (un point levé = une justification et un auteur)
         cx.execute('CREATE TABLE IF NOT EXISTS controle_derogations (consultation TEXT NOT NULL, code TEXT NOT NULL, '
                    'justification TEXT NOT NULL, auteur TEXT NOT NULL DEFAULT \'\', created TEXT NOT NULL, PRIMARY KEY (consultation, code))')
+        # Corrections manuelles du classement des pièces du DCE (type et/ou lot), réappliquées à chaque analyse
+        cx.execute('CREATE TABLE IF NOT EXISTS pieces_corrections (consultation TEXT NOT NULL, relpath TEXT NOT NULL, type TEXT, lot TEXT, '
+                   'auteur TEXT NOT NULL DEFAULT \'\', created TEXT NOT NULL, PRIMARY KEY (consultation, relpath))')
         # Brouillons produits par l'IA (historique ; le mémoire n'est modifié que sur action de l'utilisateur)
         cx.execute('CREATE TABLE IF NOT EXISTS ia_redactions (id INTEGER PRIMARY KEY AUTOINCREMENT, consultation TEXT NOT NULL, '
                    'critere TEXT NOT NULL, lot TEXT NOT NULL DEFAULT \'\', texte TEXT NOT NULL, resultat TEXT NOT NULL, '
@@ -616,6 +619,41 @@ def _alertes(consultation):
     return out
 
 
+def _corrections(consultation):
+    with db() as cx:
+        return {r['relpath']: {'type': r['type'], 'lot': r['lot']}
+                for r in cx.execute('SELECT * FROM pieces_corrections WHERE consultation=?', (consultation,)).fetchall()}
+
+
+@app.post('/api/pieces/{consultation}/corrections')
+async def pieces_corriger(consultation: str, request: Request):
+    # Correction du type et/ou du lot d'une pièce. type null = classement automatique ; lot null = automatique, '' = aucun lot.
+    safe_id(consultation)
+    try:
+        body = await request.json()
+        relpath = str(body['relpath'])[:1000]
+        typ = body.get('type')
+        lot = body.get('lot')
+    except Exception:
+        raise HTTPException(400, 'Format attendu : {"relpath": "...", "type": "RC" | null, "lot": "3" | "" | null}')
+    if typ is not None and typ not in analyse_dce.TYPES:
+        raise HTTPException(400, 'Type de pièce inconnu')
+    if lot is not None:
+        lot = re.sub(r'[^0-9A-Za-z.]', '', str(lot))[:12]
+    with db() as cx:
+        if not cx.execute("SELECT 1 FROM documents WHERE consultation=? AND relpath=? AND category='dce'", (consultation, relpath)).fetchone():
+            raise HTTPException(404, 'Pièce introuvable dans le DCE de cette consultation')
+    with LOCK, db() as cx:
+        if typ is None and lot is None:
+            cx.execute('DELETE FROM pieces_corrections WHERE consultation=? AND relpath=?', (consultation, relpath))
+        else:
+            cx.execute('INSERT INTO pieces_corrections(consultation,relpath,type,lot,auteur,created) VALUES (?,?,?,?,?,?) '
+                       'ON CONFLICT(consultation,relpath) DO UPDATE SET type=excluded.type, lot=excluded.lot, created=excluded.created',
+                       (consultation, relpath, typ, lot, str(body.get('auteur') or '')[:120], timestamp()))
+    journaliser(consultation, 'correction_piece', {'relpath': relpath, 'type': typ, 'lot': lot})
+    return {'ok': True, 'corrections': len(_corrections(consultation))}
+
+
 @app.post('/api/analyse/{consultation}')
 def analyse_documents(consultation: str):
     # Analyse structurée du DCE : classement des pièces, lecture par priorité (Q/R, RC, CCAP, cadre de réponse...),
@@ -626,7 +664,7 @@ def analyse_documents(consultation: str):
     docs=[dict(r) for r in rows]
     retenus = [re.sub(r'^(?:Lot|Macro-lot)\s*', '', str(l.get('numero', '')), flags=re.I).lstrip('0')
                for l in (_lots_fiche(consultation).get('lots') or []) if l.get('retenu')]
-    resultat=analyse_dce.analyser(docs, cache_dir=DATA/'texte', lots_retenus=retenus or None)
+    resultat=analyse_dce.analyser(docs, cache_dir=DATA/'texte', lots_retenus=retenus or None, corrections=_corrections(consultation))
     ts=timestamp()
     with LOCK, db() as cx:
         cx.execute('INSERT INTO analyses(consultation,created,resultat) VALUES (?,?,?)',

@@ -398,3 +398,18 @@ def test_versions_et_fichiers_techniques():
     assert b1 == b2 == b3 and r1 < r3 < r2
     assert A.cle_version('Reglement de consultation.pdf')[1] < A.cle_version('Reglement de consultation v2.pdf')[1]
     assert A.cle_version('p_2026-01-30_cctp_lot_03.pdf')[0] == A.cle_version('p_2026-02-12_cctp_lot_03.pdf')[0]
+
+
+def test_corrections_manuelles_du_classement(tmp_path):
+    d = tmp_path / 'DCE'
+    (d / 'Divers').mkdir(parents=True)
+    (d / 'Divers' / 'document 12.txt').write_text(RC_STYLE_PLACE, encoding='utf-8')
+    (d / 'Divers' / 'plan elec.pdf').write_bytes(b'')
+    docs = _documents_depuis_dossier(d)
+    avant = A.analyser(docs, cache_dir=tmp_path / 'c')
+    assert avant['fiche']['reference']['statut'] != 'extrait'          # pièce non reconnue : le RC n'est pas lu
+    corr = {'DCE/Divers/document 12.txt': {'type': 'RC', 'lot': None}, 'DCE/Divers/plan elec.pdf': {'type': None, 'lot': '6'}}
+    apres = A.analyser(docs, cache_dir=tmp_path / 'c', corrections=corr)
+    assert apres['fiche']['reference']['valeur'] == 'P9999-AOO-TEST'
+    inv = {e['relpath']: e for e in apres['inventaire']}
+    assert inv['DCE/Divers/document 12.txt']['corrige'] and inv['DCE/Divers/plan elec.pdf']['lot'] == '6'
