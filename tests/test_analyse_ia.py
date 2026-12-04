@@ -78,3 +78,12 @@ def test_marque_sans_mention_de_l_equivalent():
                                            {'texte': 'Commandes Legrand Mosaic ou équivalent.', 'sources': ['S1']}]})
     m = I.executer(Faux(rep), 'fiche_lot', ex, '3')['resultat']['marques_imposees']
     assert 'alerte' in m[0] and 'alerte' not in m[1]
+
+
+def test_equivalent_d_une_autre_phrase_ignore():
+    ex = [{'texte': "Tableau de marque Schneider, Legrand, ABB ou équivalent, • Jeu de barres principal 1000A. "
+                    "Les compteurs de type PM800 de chez Schneider ou Countis de chez Socomec.", 'source': 'CCTP.pdf', 'page': 28}]
+    rep = json.dumps({'marques_imposees': [{'texte': 'Compteurs du TGBT : PM800 de chez Schneider ou Countis de chez Socomec.', 'sources': ['S1']},
+                                           {'texte': 'TGBT : Schneider, Legrand, ABB.', 'sources': ['S1']}]})
+    m = I.executer(Faux(rep), 'fiche_lot', ex, '7')['resultat']['marques_imposees']
+    assert 'alerte' not in m[0] and 'alerte' in m[1]

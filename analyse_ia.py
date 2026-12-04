@@ -179,7 +179,7 @@ def verifier(donnees: dict, extraits: list[dict]) -> tuple[dict, dict]:
                                               or not re.search(r"[ée]quivalent", texte, re.I)):
                 # l'IA dit « imposée » : vérifier que l'extrait cité ne dit pas « ou équivalent » juste après la marque
                 for marque in re.findall(r"\b[A-Z][A-Za-z]{2,}\b", texte):
-                    if re.search(re.escape(marque) + r"[^.]{0,120}?ou (?:techniquement )?[ée]quivalent", cites, re.I):
+                    if _equivalent_admis(marque, texte, cites):
                         sortie['alerte'] = f"Le CCTP cité indique « {marque} … ou équivalent » : la marque n'est pas imposée."
                         suspects += 1
                         break
@@ -189,6 +189,20 @@ def verifier(donnees: dict, extraits: list[dict]) -> tuple[dict, dict]:
             garde.append(sortie)
         propre[cle] = garde
     return propre, {'elements_ecartes_sans_source': ecartes, 'elements_avec_chiffre_a_verifier': suspects}
+
+
+def _equivalent_admis(marque: str, texte: str, cites: str) -> bool:
+    """Vrai si, dans le passage cité, la phrase qui parle de CET équipement (même marque + mêmes références) dit « ou équivalent »."""
+    reperes = {m.lower() for m in re.findall(r"\b[A-Za-z0-9][\w-]{2,}\b", texte) if m.lower() != marque.lower() and (any(c.isdigit() for c in m) or m[:1].isupper())}
+    meilleure, score = None, -1
+    for occ in re.finditer(r'\b' + re.escape(marque) + r'\b', cites):   # marque écrite telle quelle (pas « centrale » pour « Centrale »)
+        debut = max(cites.rfind('.', 0, occ.start()), cites.rfind('•', 0, occ.start()), cites.rfind('■', 0, occ.start()), 0)
+        fins = [i for i in (cites.find('.', occ.end()), cites.find('•', occ.end()), cites.find('■', occ.end())) if i >= 0]
+        phrase = cites[debut:min(fins) if fins else len(cites)]
+        sc = sum(1 for r in reperes if r in phrase.lower())
+        if sc > score:
+            meilleure, score = phrase, sc
+    return bool(meilleure and re.search(r"ou (?:techniquement )?[ée]quivalent", meilleure, re.I))
 
 
 def executer(fournisseur, tache: str, extraits: list[dict], lot: str | None, intitule_lot: str = '') -> dict:
