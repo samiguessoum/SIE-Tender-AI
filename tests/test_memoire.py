@@ -20,9 +20,10 @@ def test_plan_depuis_les_criteres_hors_prix():
 
 def test_export_word():
     from docx import Document
-    x = memoire.export_docx({'objet': 'Rénovation', 'lot': 'Lot 3'}, [{'titre': 'Planning', 'cle': 'planning', 'contenu': 'Texte.\n\n- point'}],
+    x = memoire.export_docx({'objet': 'Rénovation', 'lot': 'Lot 3'}, [{'titre': 'Planning', 'cle': 'planning', 'contenu': 'Texte.\n\n### Phasage\n- point\n[À COMPLÉTER : zones]'}],
                             [{'nom': 'Relevés', 'debut': 0, 'duree': 2}], '2027-03-01')
     d = Document(io.BytesIO(x))
     textes = [p.text for p in d.paragraphs]
-    assert 'MÉMOIRE TECHNIQUE' in textes and '1. Planning' in textes and 'point' in textes
+    assert 'MÉMOIRE TECHNIQUE' in textes and '1. Planning' in textes and 'point' in textes and 'Phasage' in textes
+    assert any(r.font.highlight_color for p in d.paragraphs for r in p.runs if 'COMPLÉTER' in r.text)
     assert d.tables[0].rows[1].cells[0].text == 'Relevés' and d.tables[0].rows[1].cells[1].text == '01/03/2027'

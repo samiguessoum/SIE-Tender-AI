@@ -92,17 +92,29 @@ def pages_estimees(sections: list[dict], mots_par_page: int = 450) -> float:
 # ---------------------------------------------------------------------------- export Word
 
 def _ajouter_texte(doc, contenu: str):
-    """Texte simple : lignes « - » ou « • » en puces, « ## » en sous-titre, le reste en paragraphes."""
-    for bloc in re.split(r'\n\s*\n', (contenu or '').strip()):
-        lignes = [l.rstrip() for l in bloc.split('\n') if l.strip()]
-        for l in lignes:
-            s = l.strip()
-            if s.startswith('## '):
-                doc.add_heading(s[3:], level=2)
-            elif re.match(r'^[-•▪➢►]\s+', s):
-                doc.add_paragraph(re.sub(r'^[-•▪➢►]\s+', '', s), style='List Bullet')
-            else:
-                doc.add_paragraph(s)
+    """Texte simple : « - » ou « • » en puces, « # / ## / ### » en sous-titres, le reste en paragraphes.
+    Les mentions « [À COMPLÉTER …] » restent surlignées en jaune pour ne pas partir telles quelles."""
+    from docx.enum.text import WD_COLOR_INDEX
+
+    def para(texte, style=None):
+        p = doc.add_paragraph(style=style)
+        for k, morceau in enumerate(re.split(r'(\[À COMPL[ÉE]TER[^\]]*\])', texte)):
+            if morceau:
+                r = p.add_run(morceau)
+                if k % 2:
+                    r.font.highlight_color = WD_COLOR_INDEX.YELLOW
+                    r.bold = True
+    for l in (contenu or '').strip().split('\n'):
+        s = l.strip()
+        if not s:
+            continue
+        m = re.match(r'^(#{1,4})\s+(.*)', s)
+        if m:
+            doc.add_heading(m[2].strip(), level=2 if len(m[1]) <= 2 else 3)
+        elif re.match(r'^[-•▪➢►*]\s+', s):
+            para(re.sub(r'^[-•▪➢►*]\s+', '', s), 'List Bullet')
+        else:
+            para(s)
 
 
 def export_docx(meta: dict, sections: list[dict], taches: list[dict] | None = None, date_debut: str = '') -> bytes:
