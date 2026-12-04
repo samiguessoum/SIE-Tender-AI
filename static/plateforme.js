@@ -92,7 +92,7 @@ function pfEtats(id){
   fournisseurs:(()=>{const c=typeof pfChif!=='undefined'&&pfChif.donnees[id];const arts=(c&&c.articles)||[];const d=typeof pfPrix!=='undefined'&&pfPrix.donnees[id];const n=((d&&d.devis)||[]).length;if(!arts.length)return n?'encours':'afaire';const p=arts.filter(a=>a.prix_fournisseur!=null).length;return p===arts.length?'fait':(p||n?'encours':'afaire')})(),
   dpgf:(sieDpgfA[id]&&sieDpgfA[id].vue&&sieDpgfA[id].vue.controles.pret)?'fait':(dpgf.some(d=>d.saisies)?'encours':'afaire'),
   planning:(()=>{if(typeof pfPl==='undefined')return 'afaire';const l=Object.entries(pfPl.donnees).filter(([k])=>k.startsWith(id+'|')).map(([,v])=>v);return l.some(v=>v.planning&&v.planning.valide)?'fait':l.some(v=>(v.taches||[]).length)?'encours':'afaire'})(),
-  memoire:memos.some(m=>m.status==='Validé par SIE')?'fait':(rediges?'encours':'afaire'),
+  memoire:(()=>{if(typeof pfMem==='undefined')return 'afaire';const l=Object.entries(pfMem.donnees).filter(([k])=>k.startsWith(id+'|')).map(([,v])=>v);return l.some(v=>v.memoire&&v.memoire.statut==='Validé par SIE')?'fait':l.some(v=>(v.sections||[]).some(s=>s.contenu&&s.contenu.trim()))?'encours':'afaire'})(),
   final:ctl&&ctl.verdict==='pret'?'fait':(nb(['reponse','memoire','autre'])?'encours':'afaire'),
   _ouvertes:ouvertes,_verdict:ctl&&ctl.verdict,_libelle:ctl&&ctl.libelle,_fichiers:fichiers.length
  };

@@ -277,3 +277,11 @@ tr.pf-incomplet .pf-des div{color:#3d4a60}
 .pf-pl-barre{position:absolute;top:3px;height:14px;border-radius:3px;pointer-events:none}
 .pf-pl-barre.preparation{background:#7fa7d9}.pf-pl-barre.travaux{background:#1f4e8c}.pf-pl-barre.reception{background:#3e9b6a}
 .pf-pl-barre.jalon{background:#e0a020;transform:rotate(45deg) scale(.7)}
+/* Mémoire technique */
+.pf-mem-sec summary{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.pf-mem-num{font-weight:700;color:#1f4e8c;min-width:18px}.pf-mem-titre{font-weight:600;flex:1;min-width:200px}
+.pf-mem-corps{padding:6px 2px 12px}.pf-mem-outils{margin:6px 0}.pf-mem-outils .field:first-child{flex:1;min-width:220px}
+.pf-mem-txt{width:100%;font-family:inherit;line-height:1.55;font-size:13.5px;margin:6px 0}
+.pf-mem-ia{border:1px solid #c9d8ee;background:#f5f8fd;border-radius:9px;padding:10px 12px;margin-top:10px}.pf-mem-ia-x{font-size:13px;line-height:1.55;margin:8px 0;max-height:320px;overflow:auto}
+.pf-mem-plans{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+.pf-mem-plan{border:1px solid var(--line);border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:6px}.pf-mem-plan.on{border-color:#1f4e8c;background:#f3f7fc}
+.pf-mem-plan .btn{align-self:flex-start}.pf-rouge{color:#b3261e}

@@ -35,6 +35,7 @@ import analyse_ia
 import demandes_prix
 import devis_fournisseurs
 import planning
+import memoire
 import chiffrage
 
 ROOT = Path(__file__).resolve().parent
@@ -151,6 +152,16 @@ def setup():
         cx.execute('CREATE TABLE IF NOT EXISTS planning_taches (id INTEGER PRIMARY KEY AUTOINCREMENT, consultation TEXT NOT NULL, lot TEXT NOT NULL DEFAULT \'\', '
                    'ordre INTEGER NOT NULL, bloc TEXT NOT NULL, nom TEXT NOT NULL, debut INTEGER NOT NULL, duree INTEGER NOT NULL, jalon INTEGER NOT NULL DEFAULT 0)')
         cx.execute('CREATE INDEX IF NOT EXISTS planning_taches_lot ON planning_taches(consultation, lot, ordre)')
+        # Mémoire technique par lot : sections (plan tiré du DCE) et contenus SIE réutilisables
+        cx.execute('CREATE TABLE IF NOT EXISTS memoires (consultation TEXT NOT NULL, lot TEXT NOT NULL DEFAULT \'\', source_plan TEXT NOT NULL DEFAULT \'\', '
+                   'statut TEXT NOT NULL DEFAULT \'Brouillon\', responsable TEXT NOT NULL DEFAULT \'\', pages_max INTEGER, updated TEXT NOT NULL, '
+                   'PRIMARY KEY (consultation, lot))')
+        cx.execute('CREATE TABLE IF NOT EXISTS memoire_sections (id INTEGER PRIMARY KEY AUTOINCREMENT, consultation TEXT NOT NULL, lot TEXT NOT NULL DEFAULT \'\', '
+                   'ordre INTEGER NOT NULL, titre TEXT NOT NULL, cle TEXT NOT NULL DEFAULT \'\', critere TEXT NOT NULL DEFAULT \'\', poids REAL, '
+                   'aide TEXT NOT NULL DEFAULT \'\', contenu TEXT NOT NULL DEFAULT \'\', statut TEXT NOT NULL DEFAULT \'a_rediger\', updated TEXT NOT NULL)')
+        cx.execute('CREATE INDEX IF NOT EXISTS memoire_sections_lot ON memoire_sections(consultation, lot, ordre)')
+        cx.execute('CREATE TABLE IF NOT EXISTS memoire_blocs (id INTEGER PRIMARY KEY AUTOINCREMENT, cle TEXT NOT NULL DEFAULT \'\', titre TEXT NOT NULL, '
+                   'contenu TEXT NOT NULL DEFAULT \'\', updated TEXT NOT NULL)')
         # prix retenu : ligne de devis d'où vient le prix fournisseur de l'article (vide = saisi à la main)
         if 'prix_ligne' not in {r[1] for r in cx.execute('PRAGMA table_info(articles)')}:
             cx.execute('ALTER TABLE articles ADD COLUMN prix_ligne INTEGER')
@@ -1533,6 +1544,210 @@ def planning_export(consultation: str, lot: str = ''):
     nom = f'Planning_SIE_{consultation}' + (f'_lot{lot}' if lot else '') + '.xlsx'
     return Response(contenu, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                     headers={'Content-Disposition': "attachment; filename*=utf-8''" + quote(nom)})
+
+
+# ---------------------------------------------------------------------------- Mémoire technique
+STATUTS_SECTION = ('a_rediger', 'redige', 'valide')
+
+
+def _ia_resultat(consultation, tache, lot=''):
+    with db() as cx:
+        r = cx.execute('SELECT resultat FROM ia_analyses WHERE consultation=? AND tache=? AND lot=? ORDER BY id DESC LIMIT 1',
+                       (consultation, tache, lot or '')).fetchone()
+    return (json.loads(r['resultat']).get('resultat') or {}) if r else {}
+
+
+def _memoire(consultation, lot):
+    with db() as cx:
+        m = cx.execute('SELECT * FROM memoires WHERE consultation=? AND lot=?', (consultation, lot)).fetchone()
+        sec = [dict(r) for r in cx.execute('SELECT * FROM memoire_sections WHERE consultation=? AND lot=? ORDER BY ordre, id', (consultation, lot)).fetchall()]
+    with db() as cx:
+        an = cx.execute('SELECT resultat FROM analyses WHERE consultation=? ORDER BY id DESC LIMIT 1', (consultation,)).fetchone()
+    criteres = (json.loads(an['resultat'])['fiche'].get('criteres') or {}).get('valeur') or [] if an else []
+    regles = _ia_resultat(consultation, 'regles_memoire')
+    for x in sec:
+        x['mots'] = memoire.mots(x['contenu'])
+    m = dict(m) if m else None
+    pmax = (m or {}).get('pages_max') or memoire.pages_max(regles.get('forme'))
+    return {'memoire': m, 'sections': sec, 'pages_estimees': memoire.pages_estimees(sec), 'pages_max': pmax,
+            'plans': {'criteres': memoire.plan_criteres(criteres), 'impose': memoire.plan_impose(regles.get('plan_impose')),
+                      'trame': memoire.plan_trame()}}
+
+
+@app.get('/api/memoire/{consultation}')
+def memoire_lire(consultation: str, lot: str = ''):
+    safe_id(consultation)
+    return _memoire(consultation, _lot_propre(lot))
+
+
+@app.post('/api/memoire/{consultation}/plan')
+async def memoire_plan(consultation: str, request: Request):
+    # Construit le plan (critères, plan imposé ou trame SIE). Le texte déjà rédigé d'une section de même titre est conservé.
+    safe_id(consultation)
+    b = await request.json()
+    lot, source = _lot_propre(b.get('lot')), str(b.get('source') or 'criteres')
+    d = _memoire(consultation, lot)
+    if source not in d['plans']:
+        raise HTTPException(400, 'Plan inconnu')
+    plan = d['plans'][source]
+    if not plan:
+        raise HTTPException(409, 'Ce plan est vide pour cette consultation')
+    anciens = {x['titre'].strip().lower(): x for x in d['sections']}
+    t = timestamp()
+    with LOCK, db() as cx:
+        cx.execute('DELETE FROM memoire_sections WHERE consultation=? AND lot=?', (consultation, lot))
+        for i, s in enumerate(plan):
+            old = anciens.pop(s['titre'].strip().lower(), None)
+            cx.execute('INSERT INTO memoire_sections(consultation,lot,ordre,titre,cle,critere,poids,aide,contenu,statut,updated) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                       (consultation, lot, i, s['titre'], s['cle'], s.get('critere') or '', s.get('poids'), s.get('aide') or '',
+                        old['contenu'] if old else '', old['statut'] if old else 'a_rediger', t))
+        for j, old in enumerate(x for x in anciens.values() if x['contenu'].strip()):     # rien de rédigé n'est perdu
+            cx.execute('INSERT INTO memoire_sections(consultation,lot,ordre,titre,cle,critere,poids,aide,contenu,statut,updated) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                       (consultation, lot, len(plan) + j, old['titre'], old['cle'], old['critere'], old['poids'], old['aide'], old['contenu'], old['statut'], t))
+        cx.execute('INSERT INTO memoires(consultation,lot,source_plan,updated) VALUES (?,?,?,?) ON CONFLICT(consultation,lot) DO UPDATE SET '
+                   'source_plan=excluded.source_plan, updated=excluded.updated', (consultation, lot, source, t))
+    journaliser(consultation, 'memoire_plan', {'lot': lot, 'source': source, 'sections': len(plan)})
+    return _memoire(consultation, lot)
+
+
+@app.put('/api/memoire/{consultation}')
+async def memoire_entete(consultation: str, request: Request):
+    safe_id(consultation)
+    b = await request.json()
+    lot = _lot_propre(b.get('lot'))
+    statut = str(b.get('statut') or 'Brouillon')
+    if statut not in ('Brouillon', 'En relecture', 'Validé par SIE'):
+        raise HTTPException(400, 'Statut inconnu')
+    pm = b.get('pages_max')
+    pm = int(pm) if str(pm or '').isdigit() else None
+    with LOCK, db() as cx:
+        cx.execute('INSERT INTO memoires(consultation,lot,statut,responsable,pages_max,updated) VALUES (?,?,?,?,?,?) ON CONFLICT(consultation,lot) DO UPDATE SET '
+                   'statut=excluded.statut, responsable=excluded.responsable, pages_max=excluded.pages_max, updated=excluded.updated',
+                   (consultation, lot, statut, str(b.get('responsable') or '')[:120], pm, timestamp()))
+    if statut == 'Validé par SIE':
+        journaliser(consultation, 'memoire_valide', {'lot': lot})
+    return _memoire(consultation, lot)
+
+
+@app.post('/api/memoire/{consultation}/sections')
+async def memoire_section_ajouter(consultation: str, request: Request):
+    safe_id(consultation)
+    b = await request.json()
+    lot = _lot_propre(b.get('lot'))
+    titre = str(b.get('titre') or 'Nouvelle section').strip()[:200]
+    with LOCK, db() as cx:
+        n = cx.execute('SELECT COALESCE(MAX(ordre),-1)+1 FROM memoire_sections WHERE consultation=? AND lot=?', (consultation, lot)).fetchone()[0]
+        cx.execute('INSERT INTO memoire_sections(consultation,lot,ordre,titre,cle,updated) VALUES (?,?,?,?,?,?)',
+                   (consultation, lot, n, titre, memoire.cle_trame(titre), timestamp()))
+    return _memoire(consultation, lot)
+
+
+def _section(consultation, sid):
+    with db() as cx:
+        r = cx.execute('SELECT * FROM memoire_sections WHERE consultation=? AND id=?', (consultation, sid)).fetchone()
+    if not r:
+        raise HTTPException(404, 'Section introuvable')
+    return dict(r)
+
+
+@app.patch('/api/memoire/{consultation}/sections/{sid}')
+async def memoire_section_modifier(consultation: str, sid: int, request: Request):
+    safe_id(consultation)
+    s = _section(consultation, sid)
+    b = await request.json()
+    maj = {}
+    if 'titre' in b:
+        maj['titre'] = str(b['titre'] or '').strip()[:200] or s['titre']
+    if 'contenu' in b:
+        maj['contenu'] = str(b['contenu'] or '')[:60000]
+        if 'statut' not in b and s['statut'] == 'a_rediger' and maj['contenu'].strip():
+            maj['statut'] = 'redige'
+    if 'statut' in b:
+        if b['statut'] not in STATUTS_SECTION:
+            raise HTTPException(400, 'Statut inconnu')
+        maj['statut'] = b['statut']
+    if 'sens' in b:          # déplacer d'un cran vers le haut (-1) ou le bas (+1)
+        with db() as cx:
+            ids = [r[0] for r in cx.execute('SELECT id FROM memoire_sections WHERE consultation=? AND lot=? ORDER BY ordre, id', (consultation, s['lot']))]
+        i = ids.index(sid)
+        j = i + (1 if int(b['sens']) > 0 else -1)
+        if 0 <= j < len(ids):
+            ids[i], ids[j] = ids[j], ids[i]
+            with LOCK, db() as cx:
+                cx.executemany('UPDATE memoire_sections SET ordre=? WHERE id=?', [(k, x) for k, x in enumerate(ids)])
+    if maj:
+        with LOCK, db() as cx:
+            cx.execute(f'UPDATE memoire_sections SET {", ".join(k + "=?" for k in maj)}, updated=? WHERE id=?', (*maj.values(), timestamp(), sid))
+    return _memoire(consultation, s['lot'])
+
+
+@app.delete('/api/memoire/{consultation}/sections/{sid}')
+def memoire_section_supprimer(consultation: str, sid: int):
+    safe_id(consultation)
+    s = _section(consultation, sid)
+    with LOCK, db() as cx:
+        cx.execute('DELETE FROM memoire_sections WHERE id=?', (sid,))
+    return _memoire(consultation, s['lot'])
+
+
+@app.get('/api/memoire/{consultation}/export.docx')
+def memoire_export(consultation: str, lot: str = ''):
+    safe_id(consultation)
+    lot = _lot_propre(lot)
+    d = _memoire(consultation, lot)
+    if not d['sections']:
+        raise HTTPException(404, 'Aucun mémoire pour ce lot')
+    resume = analyses_resume()['consultations'].get(consultation, {})
+    with db() as cx:
+        pied = cx.execute("SELECT valeur FROM parametres WHERE cle='memoire.pied'").fetchone()
+        intitule = ''
+        an = cx.execute('SELECT resultat FROM analyses WHERE consultation=? ORDER BY id DESC LIMIT 1', (consultation,)).fetchone()
+    if an and lot:
+        intitule = next((l.get('intitule') or '' for l in (json.loads(an['resultat'])['fiche'].get('lots') or {}).get('valeur') or []
+                         if str(l.get('code') or '') == lot), '')
+    pl = _planning(consultation, lot)
+    meta = {'objet': resume.get('objet') or consultation, 'acheteur': resume.get('acheteur') or '',
+            'lot': (f'Lot {lot}' + (f' — {intitule}' if intitule else '')) if lot else '', 'pied': pied['valeur'] if pied else ''}
+    contenu = memoire.export_docx(meta, d['sections'], pl['taches'], (pl['planning'] or {}).get('date_debut') or '')
+    nom = f'Memoire_technique_SIE_{consultation}' + (f'_lot{lot}' if lot else '') + '.docx'
+    journaliser(consultation, 'memoire_export', {'lot': lot, 'sections': len(d['sections']), 'pages_estimees': d['pages_estimees']})
+    return Response(contenu, media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                    headers={'Content-Disposition': "attachment; filename*=utf-8''" + quote(nom)})
+
+
+# contenus SIE réutilisables (présentation, moyens, qualité, QHSE…), saisis une fois et insérés dans chaque mémoire
+@app.get('/api/memoire-blocs')
+def blocs_liste():
+    with db() as cx:
+        blocs = [dict(r) for r in cx.execute('SELECT * FROM memoire_blocs ORDER BY cle, titre').fetchall()]
+        pied = cx.execute("SELECT valeur FROM parametres WHERE cle='memoire.pied'").fetchone()
+    return {'blocs': blocs, 'pied': pied['valeur'] if pied else '', 'trame': [{'cle': k, 'titre': t} for k, t, _ in memoire.TRAME_SIE]}
+
+
+@app.post('/api/memoire-blocs')
+async def blocs_enregistrer(request: Request):
+    b = await request.json()
+    if 'pied' in b:
+        with LOCK, db() as cx:
+            cx.execute("INSERT INTO parametres(cle,valeur) VALUES ('memoire.pied',?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur", (str(b['pied'] or '')[:400],))
+        return blocs_liste()
+    titre = str(b.get('titre') or '').strip()[:200]
+    if not titre:
+        raise HTTPException(400, 'Titre manquant')
+    cle = b.get('cle') if b.get('cle') in {k for k, _, _ in memoire.TRAME_SIE} else ''
+    with LOCK, db() as cx:
+        if b.get('id'):
+            cx.execute('UPDATE memoire_blocs SET cle=?, titre=?, contenu=?, updated=? WHERE id=?', (cle, titre, str(b.get('contenu') or '')[:60000], timestamp(), int(b['id'])))
+        else:
+            cx.execute('INSERT INTO memoire_blocs(cle,titre,contenu,updated) VALUES (?,?,?,?)', (cle, titre, str(b.get('contenu') or '')[:60000], timestamp()))
+    return blocs_liste()
+
+
+@app.delete('/api/memoire-blocs/{bid}')
+def blocs_supprimer(bid: int):
+    with LOCK, db() as cx:
+        cx.execute('DELETE FROM memoire_blocs WHERE id=?', (bid,))
+    return blocs_liste()
 
 
 # ---------------------------------------------------------------------------- Prix fournisseurs : devis reçus, comparatif, prix retenu

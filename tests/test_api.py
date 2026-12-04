@@ -450,3 +450,21 @@ def test_planning_propose_modifie_exporte(client):
     assert client.put('/api/planning/AO11',json={'lot':'6','taches':[{'nom':'x','debut':-1,'duree':1}]}).status_code==400
     x=client.get('/api/planning/AO11/export.xlsx?lot=6')
     assert x.status_code==200 and 'Planning_SIE_AO11_lot6.xlsx' in x.headers['content-disposition']
+
+
+def test_memoire_plan_sections_blocs_export(client):
+    r=client.post('/api/memoire/AO11/plan',json={'lot':'6','source':'trame'}).json()
+    sec=r['sections'];assert sec[0]['titre']=="Présentation de l'entreprise" and len(sec)==11 and r['memoire']['source_plan']=='trame'
+    r=client.patch(f"/api/memoire/AO11/sections/{sec[0]['id']}",json={'contenu':'SIE est une entreprise d’électricité.'}).json()
+    assert r['sections'][0]['statut']=='redige' and r['sections'][0]['mots']==6
+    r=client.patch(f"/api/memoire/AO11/sections/{sec[1]['id']}",json={'sens':-1}).json()
+    assert r['sections'][0]['id']==sec[1]['id']
+    # reconstruire le plan ne perd pas le texte rédigé
+    r=client.post('/api/memoire/AO11/plan',json={'lot':'6','source':'trame'}).json()
+    assert r['sections'][0]['contenu'].startswith('SIE est')
+    b=client.post('/api/memoire-blocs',json={'cle':'qhse','titre':'Gestion des déchets SIE','contenu':'Tri sélectif.'}).json()
+    assert b['blocs'][0]['titre']=='Gestion des déchets SIE'
+    client.post('/api/memoire-blocs',json={'pied':'SIE — 93130 Noisy-le-Sec'})
+    assert client.put('/api/memoire/AO11',json={'lot':'6','statut':'Validé par SIE','pages_max':'20'}).json()['pages_max']==20
+    x=client.get('/api/memoire/AO11/export.docx?lot=6')
+    assert x.status_code==200 and 'Memoire_technique_SIE_AO11_lot6.docx' in x.headers['content-disposition']
