@@ -1,7 +1,7 @@
 # SIE Tender Intelligence — installation serveur
 #   docker compose up -d --build        démarrer / mettre à jour
 #   docker compose logs -f app          suivre l'application
-#   docker compose --profile tests run --rm tests    tests automatiques sur une base PostgreSQL jetable
+#   tests automatiques sur PostgreSQL : voir docker-compose.tests.yml
 # Les réglages (mots de passe, clé IA, nom du serveur) sont dans le fichier .env (modèle : .env.exemple).
 
 services:
@@ -51,30 +51,3 @@ services:
     volumes:
       - ./deploiement/Caddyfile:/etc/caddy/Caddyfile:ro
       - ${SIE_DONNEES:-./donnees}/caddy:/data
-
-  # Tests : base PostgreSQL jetable en mémoire, rien n'est écrit sur le disque
-  db-tests:
-    image: postgres:17-alpine
-    profiles: ["tests"]
-    environment:
-      POSTGRES_DB: tests
-      POSTGRES_USER: sie
-      POSTGRES_PASSWORD: tests
-    tmpfs:
-      - /var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U sie -d tests"]
-      interval: 3s
-      timeout: 3s
-      retries: 20
-
-  tests:
-    build: .
-    profiles: ["tests"]
-    depends_on:
-      db-tests:
-        condition: service_healthy
-    environment:
-      SIE_DATABASE_URL: postgresql://sie:tests@db-tests:5432/tests
-      OPENAI_API_KEY: ""
-    command: ["sh", "-c", "python outils/vider_base_tests.py && python -m pytest tests -q -p no:cacheprovider"]

@@ -1,0 +1,31 @@
+# Tests automatiques sur une base PostgreSQL jetable (aucun réglage ni .env nécessaire) :
+#   docker compose -f docker-compose.tests.yml run --rm --build tests
+#   docker compose -f docker-compose.tests.yml down          (arrête la base de test)
+name: sie-tender-tests
+
+services:
+  db-tests:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: tests
+      POSTGRES_USER: sie
+      POSTGRES_PASSWORD: tests
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sie -d tests"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  tests:
+    build: .
+    image: sie-tender:tests
+    depends_on:
+      db-tests:
+        condition: service_healthy
+    environment:
+      SIE_DATABASE_URL: postgresql://sie:tests@db-tests:5432/tests
+      OPENAI_API_KEY: ""
+      SIE_IA_FOURNISSEUR: ""
+    command: ["sh", "-c", "python outils/vider_base_tests.py && python -m pytest tests -q -p no:cacheprovider"]

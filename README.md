@@ -131,5 +131,5 @@ PostgreSQL : voir [`deploiement/GUIDE_DEPLOIEMENT.md`](deploiement/GUIDE_DEPLOIE
 la base est choisie par la variable `SIE_DATABASE_URL` (voir `bdd.py`).
 
 - Démarrer : `cp .env.exemple .env` (à remplir), puis `docker compose up -d --build`
-- Tester sur PostgreSQL : `docker compose --profile tests run --rm tests`
+- Tester sur PostgreSQL : `docker compose -f docker-compose.tests.yml run --rm --build tests`
 - Reprendre une base SQLite : `outils/migrer_vers_postgres.py`

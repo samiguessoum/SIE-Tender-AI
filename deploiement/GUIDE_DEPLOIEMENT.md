@@ -59,7 +59,7 @@ curl -k https://sie-tender.<domaine>/api/health     # « base » doit valoir « 
 Vérification complète (base de test jetable, sans toucher aux données) :
 
 ```bash
-docker compose --profile tests run --rm tests && docker compose --profile tests rm -sf db-tests
+docker compose -f docker-compose.tests.yml run --rm --build tests && docker compose -f docker-compose.tests.yml down
 ```
 
 ## 4. Certificat HTTPS
@@ -115,7 +115,7 @@ La clé IA ne se copie pas depuis le Mac : elle va dans `.env` (`OPENAI_API_KEY`
 cd /srv/sie-tender/app
 git pull
 docker compose up -d --build
-docker compose --profile tests run --rm tests && docker compose --profile tests rm -sf db-tests
+docker compose -f docker-compose.tests.yml run --rm --build tests && docker compose -f docker-compose.tests.yml down
 curl -k https://sie-tender.<domaine>/api/health
 ```
 
