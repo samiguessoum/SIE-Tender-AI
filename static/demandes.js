@@ -61,6 +61,7 @@ function pfDemBrouillon(did){
 function pfDemEditeur(id,d,arts,smtp){
  const lignes=arts.filter(a=>d.articles.includes(a.id));
  const base='/api/demandes/'+encodeURIComponent(id)+'/'+d.id;
+ const sansQte=lignes.filter(a=>(a.calcul||{}).quantite==null);
  return pfCarte(`Demande à ${esc(d.fournisseur)}`,`${d.articles.length} article(s)${d.lot?' · lot '+esc(d.lot):''} · ${d.envoyee?'envoyée le '+new Date(d.envoyee).toLocaleDateString('fr-FR'):'brouillon à relire'}`,
   `<button class="btn sm ghost" onclick="pfDem.ouverte=null;render()">Fermer</button>`,
   `<div class="card-body" id="pf-dem-editeur"><div class="pf-grid3">
@@ -71,6 +72,7 @@ function pfDemEditeur(id,d,arts,smtp){
    <label class="pf-f"><span>Message</span><textarea class="field pf-dem-msg" data-k="dem-msg" rows="13" onchange="pfDemMaj(${d.id},{message:this.value},true)">${esc(d.message)}</textarea></label>
    <details class="pf-dem-pj"><summary>📎 Pièce jointe : tableau Excel de ${lignes.length} article(s) à compléter (désignation, unité, quantité ; colonnes prix, marque, délai à remplir)</summary>
     <ul>${lignes.map(a=>`<li>${a.numero?`<span class="muted">${esc(a.numero)}</span> `:''}${esc(a.designation)} <span class="muted">— ${pfNb((a.calcul||{}).quantite)} ${esc(a.unite||'')}</span> <button class="pf-lienbtn" title="Retirer de la demande" onclick="pfDemMaj(${d.id},{articles:${JSON.stringify(d.articles.filter(x=>x!==a.id))}})">retirer</button></li>`).join('')}</ul></details>
+   ${sansQte.length?`<p class="pf-warn">${sansQte.length} article(s) sans quantité dans le tableau (${sansQte.slice(0,3).map(a=>esc(a.designation)).join(', ')}${sansQte.length>3?'…':''}) : saisissez la Qté SIE au chiffrage ou laissez le fournisseur chiffrer à l’unité.</p>`:''}
    <div class="pf-edit-actions pf-dem-envoi">
     <a class="btn sm" href="${base}/tableau.xlsx">↓ Tableau Excel</a>
     <button class="btn ${smtp.configure?'':'primary'}" onclick="pfDemBrouillon(${d.id})" title="Fichier e-mail complet, tableau joint, qui s’ouvre comme brouillon dans Outlook ou Mail">✉ Ouvrir dans ma messagerie</button>
