@@ -344,3 +344,45 @@ def test_chiffrage_metre_et_export(client):
     r=client.post('/api/chiffrage/AO12/metre',json={'lot':'3','appliquer':True,'lignes':[{'id':ident,'designation':'Downlight LED 10 W','quantite':30,'prix_fournisseur':'12,5','heures':'0,25'}]}).json()
     a=next(a for a in r['articles'] if a['id']==ident)
     assert a['qte_sie']==30 and a['prix_fournisseur']==12.5 and a['heures']==0.25
+
+
+def test_demande_de_prix_fournisseur(client, monkeypatch):
+    import email, email.policy
+    import server
+    arts=client.get('/api/chiffrage/AO12').json()['articles']
+    ids=[a['id'] for a in arts if a['lot']=='3'][:2]
+    assert client.post('/api/demandes/AO12',json={'fournisseur':'Rexel','articles':[]}).status_code==400
+    assert client.post('/api/demandes/AO12',json={'fournisseur':'Rexel','articles':ids,'email':'pas-une-adresse'}).status_code==400
+    r=client.post('/api/demandes/AO12',json={'fournisseur':'Rexel','fournisseur_id':'S1','email':'devis@rexel.test','contact':'M. Martin','lot':'3',
+        'articles':ids,'echeance':'2027-01-15','objet_marche':'Réhabilitation du gymnase','intitule_lot':'Électricité','signature':'SIE'}).json()
+    d=r['demandes'][0]
+    assert d['statut']=='brouillon' and sorted(d['articles'])==sorted(ids) and r['smtp']['configure'] is False
+    assert d['objet']=='Demande de prix — Réhabilitation du gymnase — lot 3 — Électricité' and '15/01/2027' in d['message'] and 'M. Martin' in d['message']
+    # tableau à compléter : désignations et quantités, ID masqué, aucun prix SIE
+    x=client.get(f"/api/demandes/AO12/{d['id']}/tableau.xlsx")
+    ws=load_workbook(io.BytesIO(x.content)).active
+    rows=[r for r in ws.iter_rows(values_only=True)]
+    h=next(i for i,r in enumerate(rows) if r and r[0]=='ID')
+    corps=[r for r in rows[h+1:] if r[0]]
+    assert {r[0] for r in corps}==set(ids) and ws.column_dimensions['A'].hidden and all(r[5] is None for r in corps)
+    assert 30 in [r[4] for r in corps]                                                    # Qté SIE prioritaire sur la Qté DCE
+    # brouillon .eml : destinataire, objet et tableau joint
+    m=email.message_from_bytes(client.get(f"/api/demandes/AO12/{d['id']}/brouillon.eml").content,policy=email.policy.default)
+    assert m['To']=='devis@rexel.test' and m['X-Unsent']=='1' and [p.get_filename() for p in m.iter_attachments()]==['Demande_prix_AO12_lot3_Rexel.xlsx']
+    # modification, envoi direct impossible sans configuration, puis envoi simulé
+    r=client.patch(f"/api/demandes/AO12/{d['id']}",json={'objet':'DP gymnase','articles':ids[:1]}).json()
+    assert r['demandes'][0]['objet']=='DP gymnase' and r['demandes'][0]['articles']==ids[:1]
+    assert client.post(f"/api/demandes/AO12/{d['id']}/envoyer").status_code==503
+    (server.DATA/'mail.env').write_text('SMTP_HOST=smtp.sie.test\nSMTP_FROM=etudes@sie.test\nSMTP_PASSWORD=secret\n')
+    envoyes=[]
+    monkeypatch.setattr(server.demandes_prix,'envoyer',lambda cfg,msg:envoyes.append(msg))
+    r=client.get('/api/demandes/AO12').json()
+    assert r['smtp']=={'configure':True,'serveur':'smtp.sie.test','expediteur':'etudes@sie.test','copie':''} and 'secret' not in str(r)
+    r=client.post(f"/api/demandes/AO12/{d['id']}/envoyer").json()
+    assert envoyes and envoyes[0]['From']=='etudes@sie.test' and 'X-Unsent' not in envoyes[0]
+    assert r['demandes'][0]['statut']=='envoyee' and r['demandes'][0]['mode_envoi']=='smtp' and r['demandes'][0]['envoyee']
+    (server.DATA/'mail.env').unlink()
+    # l'article supprimé du chiffrage disparaît de la demande ; la demande se supprime
+    client.delete(f'/api/chiffrage/AO12/articles/{ids[0]}')
+    assert client.get('/api/demandes/AO12').json()['demandes'][0]['articles']==[]
+    assert client.delete(f"/api/demandes/AO12/{d['id']}").json()['demandes']==[]

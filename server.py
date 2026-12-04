@@ -32,6 +32,7 @@ import dpgf_acheteur
 import controle_final
 import redaction_ia
 import analyse_ia
+import demandes_prix
 import chiffrage
 
 ROOT = Path(__file__).resolve().parent
@@ -125,6 +126,14 @@ def setup():
         # Paramètres de SIE (valeurs par défaut) et réglages propres à chaque dossier
         cx.execute('CREATE TABLE IF NOT EXISTS parametres (cle TEXT PRIMARY KEY, valeur TEXT)')
         cx.execute('CREATE TABLE IF NOT EXISTS chiffrage_dossiers (consultation TEXT PRIMARY KEY, coef REAL, taux_horaire REAL, updated TEXT NOT NULL)')
+        # Demandes de prix aux fournisseurs : une demande = un fournisseur + une sélection d'articles du chiffrage
+        cx.execute('CREATE TABLE IF NOT EXISTS demandes_prix (id INTEGER PRIMARY KEY AUTOINCREMENT, consultation TEXT NOT NULL, lot TEXT NOT NULL DEFAULT \'\', '
+                   'fournisseur_id TEXT NOT NULL DEFAULT \'\', fournisseur TEXT NOT NULL, contact TEXT NOT NULL DEFAULT \'\', email TEXT NOT NULL DEFAULT \'\', '
+                   'copie TEXT NOT NULL DEFAULT \'\', objet TEXT NOT NULL DEFAULT \'\', message TEXT NOT NULL DEFAULT \'\', echeance TEXT NOT NULL DEFAULT \'\', '
+                   'statut TEXT NOT NULL DEFAULT \'brouillon\', mode_envoi TEXT NOT NULL DEFAULT \'\', envoyee TEXT, created TEXT NOT NULL, updated TEXT NOT NULL)')
+        cx.execute('CREATE INDEX IF NOT EXISTS demandes_consultation ON demandes_prix(consultation, lot)')
+        cx.execute('CREATE TABLE IF NOT EXISTS demandes_lignes (demande_id INTEGER NOT NULL REFERENCES demandes_prix(id) ON DELETE CASCADE, '
+                   'article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE, PRIMARY KEY (demande_id, article_id))')
         # Corrections manuelles du classement des pièces du DCE (type et/ou lot), réappliquées à chaque analyse
         cx.execute('CREATE TABLE IF NOT EXISTS pieces_corrections (consultation TEXT NOT NULL, relpath TEXT NOT NULL, type TEXT, lot TEXT, '
                    'auteur TEXT NOT NULL DEFAULT \'\', created TEXT NOT NULL, PRIMARY KEY (consultation, relpath))')
@@ -1026,6 +1035,7 @@ def chiffrage_supprimer(consultation: str, article_id: int):
     safe_id(consultation)
     with LOCK, db() as cx:
         n = cx.execute('DELETE FROM articles WHERE consultation=? AND id=?', (consultation, article_id)).rowcount
+        cx.execute('DELETE FROM demandes_lignes WHERE article_id=?', (article_id,))
     if not n:
         raise HTTPException(404, 'Article introuvable')
     return {'ok': True}
@@ -1178,6 +1188,183 @@ async def chiffrage_parametres_dossier(consultation: str, request: Request):
                    'DO UPDATE SET coef=excluded.coef, taux_horaire=excluded.taux_horaire, updated=excluded.updated', (consultation, coef, taux, timestamp()))
     journaliser(consultation, 'chiffrage_parametres', {'coef': coef, 'taux_horaire': taux})
     return chiffrage_liste(consultation)
+
+
+# ---------------------------------------------------------------------------- Consultation des fournisseurs (demandes de prix)
+def _demandes(consultation):
+    with db() as cx:
+        dem = [dict(r) for r in cx.execute('SELECT * FROM demandes_prix WHERE consultation=? ORDER BY id DESC', (consultation,)).fetchall()]
+        lignes = cx.execute('SELECT l.demande_id, l.article_id FROM demandes_lignes l JOIN demandes_prix d ON d.id=l.demande_id '
+                            'JOIN articles a ON a.id=l.article_id WHERE d.consultation=?', (consultation,)).fetchall()
+    par = {}
+    for r in lignes:
+        par.setdefault(r['demande_id'], []).append(r['article_id'])
+    for d in dem:
+        d['articles'] = par.get(d['id'], [])
+        d['libelle_statut'] = demandes_prix.LIBELLES_STATUT.get(d['statut'], d['statut'])
+    return dem
+
+
+def _demande(consultation, demande_id):
+    d = next((x for x in _demandes(consultation) if x['id'] == demande_id), None)
+    if not d:
+        raise HTTPException(404, 'Demande introuvable')
+    return d
+
+
+def _articles_demande(consultation, d):
+    with db() as cx:
+        q = ','.join('?' * len(d['articles'])) or "''"
+        return [dict(r) for r in cx.execute(f'SELECT id, section, numero, designation, unite, qte_dce, qte_sie FROM articles '
+                                            f'WHERE consultation=? AND id IN ({q}) ORDER BY lot, ordre, id', (consultation, *d['articles'])).fetchall()]
+
+
+def _mail_valide(v, obligatoire=False):
+    v = str(v or '').strip()
+    adresses = [a for a in re.split(r'[,;]\s*', v) if a]
+    if (obligatoire and not adresses) or any(not demandes_prix.MAIL_RE.match(a) for a in adresses):
+        raise HTTPException(400, 'Adresse e-mail invalide : ' + (v or 'vide'))
+    return ', '.join(adresses)
+
+
+@app.get('/api/demandes/{consultation}')
+def demandes_liste(consultation: str):
+    safe_id(consultation)
+    return {'demandes': _demandes(consultation), 'smtp': demandes_prix.statut_smtp(DATA)}
+
+
+@app.post('/api/demandes/{consultation}')
+async def demandes_creer(consultation: str, request: Request):
+    # Prépare une demande (brouillon) : fournisseur, articles cochés, message proposé et modifiable.
+    safe_id(consultation)
+    b = await request.json()
+    nom = str(b.get('fournisseur') or '').strip()[:200]
+    if not nom:
+        raise HTTPException(400, 'Fournisseur manquant')
+    ids = sorted({int(x) for x in (b.get('articles') or []) if str(x).isdigit()})
+    lot = re.sub(r'[^0-9A-Za-z.]', '', str(b.get('lot') or ''))[:12]
+    with db() as cx:
+        q = ','.join('?' * len(ids)) or "''"
+        ok = [r[0] for r in cx.execute(f'SELECT id FROM articles WHERE consultation=? AND id IN ({q})', (consultation, *ids)).fetchall()]
+    if not ok:
+        raise HTTPException(400, 'Cochez au moins un article')
+    email = _mail_valide(b.get('email'))
+    echeance = str(b.get('echeance') or '')[:10]
+    if echeance and not demandes_prix.date_fr(echeance):
+        raise HTTPException(400, 'Date de retour invalide')
+    contact = str(b.get('contact') or '').strip()[:120]
+    objet, message = demandes_prix.message_defaut(consultation, str(b.get('objet_marche') or '').strip()[:300], lot,
+                                                  str(b.get('intitule_lot') or '').strip()[:200], len(ok), echeance,
+                                                  str(b.get('consignes') or '')[:2000], contact,
+                                                  str(b.get('signature') or '').strip()[:400])
+    t = timestamp()
+    with LOCK, db() as cx:
+        did = cx.execute('INSERT INTO demandes_prix(consultation,lot,fournisseur_id,fournisseur,contact,email,objet,message,echeance,created,updated) '
+                         'VALUES (?,?,?,?,?,?,?,?,?,?,?)', (consultation, lot, str(b.get('fournisseur_id') or '')[:60], nom, contact, email,
+                                                            objet, message, echeance, t, t)).lastrowid
+        cx.executemany('INSERT OR IGNORE INTO demandes_lignes(demande_id,article_id) VALUES (?,?)', [(did, a) for a in ok])
+    journaliser(consultation, 'demande_prix_creee', {'id': did, 'fournisseur': nom, 'lot': lot, 'articles': len(ok)})
+    return {**demandes_liste(consultation), 'demande': did}
+
+
+@app.patch('/api/demandes/{consultation}/{demande_id}')
+async def demandes_modifier(consultation: str, demande_id: int, request: Request):
+    safe_id(consultation)
+    d = _demande(consultation, demande_id)
+    b = await request.json()
+    maj = {}
+    for k, n in (('objet', 300), ('message', 20000), ('contact', 120)):
+        if k in b:
+            maj[k] = str(b[k] or '')[:n]
+    for k in ('email', 'copie'):
+        if k in b:
+            maj[k] = _mail_valide(b[k])
+    if 'echeance' in b:
+        e = str(b['echeance'] or '')[:10]
+        if e and not demandes_prix.date_fr(e):
+            raise HTTPException(400, 'Date de retour invalide')
+        maj['echeance'] = e
+    if 'statut' in b:
+        if b['statut'] not in demandes_prix.STATUTS:
+            raise HTTPException(400, 'Statut inconnu')
+        maj['statut'] = b['statut']
+        if b['statut'] == 'envoyee' and not d['envoyee']:
+            maj['envoyee'], maj['mode_envoi'] = timestamp(), str(b.get('mode_envoi') or 'manuel')[:20]
+    with LOCK, db() as cx:
+        if maj:
+            cx.execute(f'UPDATE demandes_prix SET {", ".join(k + "=?" for k in maj)}, updated=? WHERE id=?', (*maj.values(), timestamp(), demande_id))
+        if 'articles' in b:
+            ids = {int(x) for x in b['articles'] if str(x).isdigit()}
+            q = ','.join('?' * len(ids)) or "''"
+            ok = [r[0] for r in cx.execute(f'SELECT id FROM articles WHERE consultation=? AND id IN ({q})', (consultation, *ids)).fetchall()]
+            if not ok:
+                raise HTTPException(400, 'La demande doit garder au moins un article')
+            cx.execute('DELETE FROM demandes_lignes WHERE demande_id=?', (demande_id,))
+            cx.executemany('INSERT INTO demandes_lignes(demande_id,article_id) VALUES (?,?)', [(demande_id, a) for a in ok])
+    if 'statut' in maj:
+        journaliser(consultation, 'demande_prix_statut', {'id': demande_id, 'statut': maj['statut']})
+    return demandes_liste(consultation)
+
+
+@app.delete('/api/demandes/{consultation}/{demande_id}')
+def demandes_supprimer(consultation: str, demande_id: int):
+    safe_id(consultation)
+    _demande(consultation, demande_id)
+    with LOCK, db() as cx:
+        cx.execute('DELETE FROM demandes_lignes WHERE demande_id=?', (demande_id,))
+        cx.execute('DELETE FROM demandes_prix WHERE id=?', (demande_id,))
+    journaliser(consultation, 'demande_prix_supprimee', {'id': demande_id})
+    return demandes_liste(consultation)
+
+
+def _piece_demande(consultation, d):
+    arts = _articles_demande(consultation, d)
+    objet_marche = re.sub(r'^Demande de prix — ', '', d['objet']).split(' — lot ')[0]
+    return (demandes_prix.tableau_xlsx(consultation, objet_marche, d['lot'], d['fournisseur'], d['echeance'], arts),
+            demandes_prix.nom_tableau(consultation, d['lot'], d['fournisseur']))
+
+
+@app.get('/api/demandes/{consultation}/{demande_id}/tableau.xlsx')
+def demandes_tableau(consultation: str, demande_id: int):
+    # Tableau à compléter par le fournisseur : désignations et quantités seulement (aucun prix SIE).
+    safe_id(consultation)
+    contenu, nom = _piece_demande(consultation, _demande(consultation, demande_id))
+    return Response(contenu, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                    headers={'Content-Disposition': "attachment; filename*=utf-8''" + quote(nom)})
+
+
+@app.get('/api/demandes/{consultation}/{demande_id}/brouillon.eml')
+def demandes_brouillon(consultation: str, demande_id: int):
+    # E-mail complet (destinataire, objet, texte, tableau joint) qui s'ouvre comme brouillon dans Outlook ou Mail.
+    safe_id(consultation)
+    d = _demande(consultation, demande_id)
+    contenu, nom = _piece_demande(consultation, d)
+    cfg = demandes_prix.config_smtp(DATA)
+    m = demandes_prix.construire_mail(demandes_prix.expediteur(cfg) if cfg else '', d['email'], d['copie'], d['objet'], d['message'],
+                                      contenu, nom, brouillon=True)
+    return Response(m.as_bytes(), media_type='message/rfc822',
+                    headers={'Content-Disposition': "attachment; filename*=utf-8''" + quote(nom.replace('.xlsx', '.eml'))})
+
+
+@app.post('/api/demandes/{consultation}/{demande_id}/envoyer')
+async def demandes_envoyer(consultation: str, demande_id: int):
+    # Envoi direct par le serveur mail de SIE (mail.env). Déclenché uniquement par le bouton « Envoyer » de l'utilisateur.
+    safe_id(consultation)
+    d = _demande(consultation, demande_id)
+    cfg = demandes_prix.config_smtp(DATA)
+    if not cfg:
+        raise HTTPException(503, "Envoi direct non configuré : créer ~/SIE_data/mail.env (voir Paramètres › Système).")
+    _mail_valide(d['email'], obligatoire=True)
+    contenu, nom = _piece_demande(consultation, d)
+    m = demandes_prix.construire_mail(demandes_prix.expediteur(cfg), d['email'], d['copie'], d['objet'], d['message'], contenu, nom, brouillon=False)
+    try:
+        await asyncio.to_thread(demandes_prix.envoyer, cfg, m)
+    except Exception as exc:
+        raise HTTPException(502, f'Envoi refusé par le serveur mail : {type(exc).__name__} — {str(exc)[:200]}')
+    with LOCK, db() as cx:
+        cx.execute("UPDATE demandes_prix SET statut='envoyee', mode_envoi='smtp', envoyee=?, updated=? WHERE id=?", (timestamp(), timestamp(), demande_id))
+    journaliser(consultation, 'demande_prix_envoyee', {'id': demande_id, 'fournisseur': d['fournisseur'], 'a': d['email'], 'articles': len(d['articles'])})
+    return demandes_liste(consultation)
 
 
 @app.get('/api/dpgf/{consultation}')

@@ -39,7 +39,7 @@ function pfPurger(){
 const pfToutes=()=>[...cases,...state.newCases];
 const pfCas=()=>pfToutes()[state.selected]||null;
 const PF_ETAPES=[['dce','Pièces du DCE'],['analyse','Analyse du DCE'],['fiche','Fiche & GO / NO GO'],['metres','Chiffrage & métrés'],
- ['fournisseurs','Prix fournisseurs'],['dpgf','DPGF'],['memoire','Mémoire technique'],['final','Dossier & dépôt']];
+ ['demandes','Consultation fournisseurs'],['fournisseurs','Prix fournisseurs'],['dpgf','DPGF'],['memoire','Mémoire technique'],['final','Dossier & dépôt']];
 const PF_TITRES={dashboard:'Tableau de bord',affaires:'Consultations',parametres:'Paramètres',...Object.fromEntries(PF_ETAPES)};
 let pfOnglets={metres:'',memoire:'redaction'};
 let pfResume={};                     // par consultation : fichiers, alertes, dpgf, contrôle (tableau de bord)
@@ -88,6 +88,7 @@ function pfEtats(id){
   analyse:an&&an.analyse?(ouvertes?'encours':'fait'):'afaire',
   fiche:fiche.decision?'fait':(Object.values(fiche).some(v=>typeof v==='string'&&v.trim()&&v!=='verifier'&&v!==id)?'encours':'afaire'),
   metres:(ctx.lines||[]).length&&(ctx.lines||[]).every(l=>l.price!=null&&l.qty!=null)?'fait':((ctx.lines||[]).length||(metresStore[id]||[]).length?'encours':'afaire'),
+  demandes:(()=>{const d=typeof pfDem!=='undefined'&&pfDem.donnees[id];const l=(d&&d.demandes)||[];return l.some(x=>x.statut!=='brouillon')?'fait':l.length?'encours':'afaire'})(),
   fournisseurs:(ctx.offers||[]).length?'fait':'afaire',
   dpgf:(sieDpgfA[id]&&sieDpgfA[id].vue&&sieDpgfA[id].vue.controles.pret)?'fait':(dpgf.some(d=>d.saisies)?'encours':'afaire'),
   memoire:memos.some(m=>m.status==='Validé par SIE')?'fait':(rediges?'encours':'afaire'),
@@ -155,7 +156,7 @@ function pfDashboard(){
  const table=`<div class="table-wrap"><table><thead><tr><th>Consultation</th><th>Remise</th><th>Avancement</th><th></th></tr></thead><tbody>${[...actives,...lignes.filter(x=>!actives.includes(x))].map(x=>{
   const p=pfProchaine(x.c.id);return `<tr class="clickrow" onclick="pfOuvrir(${x.i})"><td><b class="linklike">${esc(x.c.id)}</b> ${x.dec?`<span class="badge ${x.dec==='GO'?'green':'red'}">${esc(x.dec)}</span>`:''}<div class="small">${esc(x.c.name||'')}</div><div class="small">${esc(x.c.client||'')}</div></td>
   <td class="mono">${esc(x.ech.txt)}<div>${pfBadgeJ(x.ech.j)}</div></td>
-  <td><div class="pf-mini">${PF_ETAPES.map(([k,l])=>`<i class="${x.e[k]}" title="${esc(l)}"></i>`).join('')}</div><div class="small">${avance(x.e)}/8 étapes${x.e._ouvertes?` · <b style="color:var(--amber)">${x.e._ouvertes} alerte(s)</b>`:''}</div></td>
+  <td><div class="pf-mini">${PF_ETAPES.map(([k,l])=>`<i class="${x.e[k]}" title="${esc(l)}"></i>`).join('')}</div><div class="small">${avance(x.e)}/${PF_ETAPES.length} étapes${x.e._ouvertes?` · <b style="color:var(--amber)">${x.e._ouvertes} alerte(s)</b>`:''}</div></td>
   <td>${p?`<button class="btn sm" onclick="event.stopPropagation();pfOuvrir(${x.i},'${p[0]}')">${esc(p[1])} →</button>`:'<span class="small">—</span>'}</td></tr>`}).join('')}</tbody></table></div>`;
  return pfTete('Tableau de bord','Vos consultations, leurs échéances et la prochaine étape de chacune.',`<button class="btn primary" onclick="go('affaires')">＋ Nouvelle consultation</button>`)
  +`<div class="stats"><div class="stat"><span class="stat-icon">▤</span><p>Consultations en cours</p><strong>${actives.length}</strong><span class="note">${all.length} au total</span></div>
