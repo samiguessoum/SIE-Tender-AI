@@ -478,3 +478,30 @@ def test_dossier_a_deposer_reunit_les_pieces_produites(client):
         assert '1_A_DEPOSER/Memoire_technique_SIE_AO11_lot6.docx' in noms and '1_A_DEPOSER/Planning_SIE_AO11_lot6.xlsx' in noms
         assert 'PIÈCES PRODUITES' in z.read('00_A_LIRE_AVANT_DEPOT.txt').decode('utf-8')
     assert not any('Devis' in n for n in noms)
+
+
+def test_parametres_regles_import_export(client):
+    r=client.get('/api/parametres/regles').json()
+    assert r['planning_preparation']==18 and r['familles'][0]['nom']=='Études, essais et prestations'
+    fam=r['familles']+[{'nom':'Signalétique','mots':'verrine, signalisation lumineuse'}]
+    r=client.put('/api/parametres/regles',json={'planning_preparation':25,'demandes_objet':'DP {affaire_courte} lot {lot}','familles':fam}).json()
+    assert r['planning_preparation']==25 and r['familles'][-1]['nom']=='Signalétique'
+    assert client.put('/api/parametres/regles',json={'planning_reception':80}).status_code==400
+    assert client.post('/api/chiffrage/AO12/articles',json={'lot':'3','designation':'Verrine rouge'}).json()['articles'][-1]['famille']=='Signalétique'
+    assert client.post('/api/parametres/familles/reclasser').json()['articles']>0
+    d=client.post('/api/demandes/AO12',json={'fournisseur':'X','lot':'3','articles':[a['id'] for a in client.get('/api/chiffrage/AO12').json()['articles']][:1],'objet_marche':'Gymnase'}).json()
+    assert d['demandes'][0]['objet']=='DP Gymnase lot 3'
+    exp=client.get('/api/parametres/export.json')
+    assert exp.status_code==200 and exp.json()['parametres']['regles.planning_preparation']=='25.0'
+    client.put('/api/parametres/regles',json={'planning_preparation':18,'demandes_objet':'','familles':None})
+    r=client.post('/api/parametres/import.json',files={'file':('p.json',exp.content,'application/json')}).json()
+    assert r['parametres']>=3 and client.get('/api/parametres/regles').json()['planning_preparation']==25
+    client.put('/api/parametres/regles',json={'planning_preparation':18,'demandes_objet':'','familles':None})
+    from openpyxl import Workbook
+    wb=Workbook();ws=wb.active;ws.append(['Raison sociale','Spécialités','Contact','E-mail']);ws.append(['Rexel','CFO','Jean','j@rexel.test']);ws.append(['Rexel','CFO','Paul','p@rexel.test'])
+    mem=io.BytesIO();wb.save(mem)
+    f=client.post('/api/fournisseurs/lire',files={'file':('f.xlsx',mem.getvalue(),'application/octet-stream')}).json()['fournisseurs']
+    assert f==[{'name':'Rexel','specialties':'CFO','contacts':[{'name':'Jean','role':'','email':'j@rexel.test','phone':''},{'name':'Paul','role':'','email':'p@rexel.test','phone':''}]}]
+    z=client.get('/api/sauvegarde.zip')
+    with zipfile.ZipFile(io.BytesIO(z.content)) as a:
+        assert 'sie.db' in a.namelist()

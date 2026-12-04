@@ -15,32 +15,36 @@ import unicodedata
 COEF_DEFAUT = 0.30
 
 # Familles d'articles (servent aux demandes de prix par fournisseur). Ordre = priorité de reconnaissance.
-FAMILLES = [
-    ('Études, essais et prestations', r"\b(etudes?|plans? d.execution|doe|dossier des ouvrages|essais?|mise en service|consignation|"
-                                      r"autocontroles?|formation|reception|coordination|synthese|installation de chantier|nettoyage|"
-                                      r"depose|curage|demolition|repli|protection)\b"),
-    ('Sécurité incendie (SSI)', r"\b(ssi|cmsi|sdi|detecteurs?|detection|declencheurs? manuels?|dm\b|das\b|alarme incendie|"
-                                r"diffuseurs? sonores?|flash|tableau de signalisation|evacuation sonore)\b"),
-    ('Éclairage de sécurité', r"\b(baes|baeh|eclairage de securite|blocs? autonomes?|balisage|lsc|telecommande de blocs?)\b"),
-    ('Éclairage', r"\b(luminaires?|eclairage|downlights?|hublots?|reglettes?|projecteurs?|spots?|leds?|dalles? led|appliques?|"
-                  r"detecteurs? de presence|gradation|dali)\b"),
-    ('Tableaux et distribution', r"\b(tgbt|tgo|tgs|tableaux?|armoires?|coffrets?|td\b|disjoncteurs?|interrupteurs? differentiels?|"
-                                 r"jeu de barres|cellules? hta|transformateurs?|onduleurs?|batteries|compteurs?|comptage|"
-                                 r"inverseurs?|groupe electrogene|parafoudres?)\b"),
-    ('Câbles et cheminements', r"\b(cables?|cablage|liaisons?|chemins? de cables?|goulottes?|fourreaux?|conduits?|tubes?|"
-                               r"canalisations?|tranchees?|passages? de cables?|nourrices?|plinthes?|colonnes? montantes?|terre|"
-                               r"liaisons? equipotentielles?|tresse)\b"),
-    ('Appareillage', r"\b(prises?|pc\b|interrupteurs?|boutons?[- ]poussoirs?|va[- ]et[- ]vient|socles?|boites?|postes? de travail|"
-                     r"prises? rj45|commandes?)\b"),
-    ('Courants faibles et VDI', r"\b(vdi|rj45|fibres?|optiques?|baies?|brassage|rocades?|wifi|telephonie|interphon\w*|visiophon\w*|"
-                                r"videophon\w*|sonorisation|courants? faibles?|cfa)\b"),
-    ('Sûreté (accès, intrusion, vidéo)', r"\b(controle d.acces|lecteurs? de badges?|badges?|intrusion|videosurveillance|video|cameras?|"
-                                         r"ventouses?|gaches?|contacts? magnetiques?|barrieres? infrarouges?)\b"),
-    ('GTB et automatismes', r"\b(gtb|gtc|automates?|bacnet|knx|modbus|supervision|multicapteurs?|regulation)\b"),
-    ('IRVE et énergie', r"\b(irve|bornes? de recharge|photovoltaique|panneaux? solaires?)\b"),
+# Familles d'articles : listes de mots modifiables par SIE (Paramètres). L'article prend la famille dont le mot
+# trouvé est le plus long (« détecteur de présence » -> Éclairage plutôt que « détecteur » -> SSI).
+# Un mot couvre aussi son pluriel ; « * » en fin de mot couvre toutes les terminaisons (« interphon* »).
+FAMILLES_DEFAUT = [
+    ('Études, essais et prestations', "études, étude de couverture, plans d'exécution, DOE, dossier des ouvrages, mise à jour, essais, mise en service, "
+                                      "recette, consignation, autocontrôle, formation, réception, coordination, synthèse, installation de chantier, "
+                                      "nettoyage, dépose, curage, curage des équipements, démolition, repli, protection, paramétrage, licences"),
+    ('Sécurité incendie (SSI)', "SSI, CMSI, SDI, ECS, détecteur, détection incendie, détecteurs automatiques, déclencheur manuel, DM, DAS, "
+                                "dispositifs actionnés de sécurité, alarme incendie, diffuseur sonore, diffuseur visuel, diffuseurs, flash, "
+                                "indicateur d'action, matériel déporté, matériels déportés, tableau de signalisation, évacuation sonore, issue de secours"),
+    ('Éclairage de sécurité', "BAES, BAEH, BAPI, B.A.P.I, éclairage de sécurité, bloc autonome, bloc portatif, bloc d'évacuation, balisage, LSC, "
+                              "bloc de télécommande, unité de contrôle"),
+    ('Éclairage', "luminaire, éclairage, downlight, hublot, réglette, projecteur, spot, LED, ruban led, dalle led, applique, LUM1, LUM2, LUM3, LUM4, LUM5, LUM6, LUM7, LUM8, "
+                  "détecteur de présence, commandes automatiques d'éclairage, gradation, DALI"),
+    ('Tableaux et distribution', "TGBT, TGO, TGS, TD, TDN*, TDO*, tableau, armoire, coffret, coffret prises de courant, coffret commande, disjoncteur, interrupteur différentiel, jeu de barres, "
+                                 "cellule HTA, transformateur, onduleur, batterie, armoires batteries, compteur, comptage, sous comptage, inverseur, "
+                                 "groupe électrogène, parafoudre"),
+    ('Câbles et cheminements', "câble, câblage, liaison, liaisons puissance, chemin de câble, goulotte, fourreau, conduit, tube, canalisation, "
+                               "tranchée, passage de câble, nourrice, plinthe, colonne montante, terre, réseau de terre, liaison équipotentielle, "
+                               "tresse, CEM, distribution capillaire"),
+    ('Appareillage', "prise, prises de courant, PC, interrupteur, bouton poussoir, va-et-vient, socle, boîte, poste de travail, commande, "
+                     "commandes étanches, interrupteur commande laser"),
+    ('Courants faibles et VDI', "VDI, RJ45, prise RJ45, fibre, optique, baie, brassage, rocade, répartiteur, wifi, téléphonie, interphon*, "
+                                "visiophon*, vidéophon*, sonorisation, courant faible, CFA"),
+    ('Sûreté (accès, intrusion, vidéo)', "contrôle d'accès, contrôleur de porte, lecteur de badge, badge, intrusion, alarme intrusion, centrale d'alarme, "
+                                         "clavier déporté, volumétrique, bi volumétrique, sirène, vidéosurveillance, vidéo, caméra, ventouse, gâche, "
+                                         "contact magnétique, contacts magnétiques d'ouverture, barrière infrarouge"),
+    ('GTB et automatismes', "GTB, GTC, automate, BACnet, KNX, Modbus, supervision, multicapteur, multi capteurs, régulation"),
+    ('IRVE et énergie', "IRVE, BRVE, borne de recharge, photovoltaïque, panneau solaire"),
 ]
-_FAMILLES_RE = [(nom, re.compile(motif)) for nom, motif in FAMILLES]
-NOMS_FAMILLES = [n for n, _ in FAMILLES] + ['Divers']
 
 
 def _norm(t: str) -> str:
@@ -48,15 +52,39 @@ def _norm(t: str) -> str:
     return re.sub(r"[’']", "'", t)
 
 
-def famille(designation: str, section: str = '') -> str:
-    t = _norm(designation)
-    for nom, motif in _FAMILLES_RE:
-        if motif.search(t):
-            return nom
-    t = _norm(section)
-    for nom, motif in _FAMILLES_RE:
-        if motif.search(t):
-            return nom
+def regles_familles(familles=None) -> list:
+    """[(nom, [(motif, longueur)])] à partir de listes de mots (texte séparé par des virgules)."""
+    sortie = []
+    for nom, mots in familles or FAMILLES_DEFAUT:
+        motifs = []
+        for m in str(mots or '').split(','):
+            m = _norm(m).strip()
+            if not m:
+                continue
+            joker = m.endswith('*')
+            m = m.rstrip('*').strip()
+            corps = r'[\s\-]+'.join(re.escape(x) for x in re.split(r'[\s\-]+', m))
+            fin = r'\w*' if joker else r's?\b'
+            debut = r'\b' if re.match(r'\w', m) else ''
+            motifs.append((re.compile(debut + corps + fin), len(m)))
+        sortie.append((nom, motifs))
+    return sortie
+
+
+_REGLES = regles_familles()
+NOMS_FAMILLES = [n for n, _ in FAMILLES_DEFAUT] + ['Divers']
+
+
+def famille(designation: str, section: str = '', regles=None) -> str:
+    for texte in (designation, section):
+        t = _norm(texte)
+        meilleur, lg = None, 0
+        for nom, motifs in regles or _REGLES:
+            for motif, n in motifs:
+                if n > lg and motif.search(t):
+                    meilleur, lg = nom, n
+        if meilleur:
+            return meilleur
     return 'Divers'
 
 
@@ -81,7 +109,7 @@ def est_article(ligne: dict) -> bool:
     return True
 
 
-def articles_depuis_dpgf(structure: dict, lot: str | None, doc_id: str, relpath: str) -> list[dict]:
+def articles_depuis_dpgf(structure: dict, lot: str | None, doc_id: str, relpath: str, regles=None) -> list[dict]:
     """Articles d'un lot à partir de la structure lue par dpgf_acheteur.lire()."""
     out, titre = [], ''
     titres = {str(l.get('numero') or '').strip(): str(l.get('designation') or '').strip()
@@ -103,7 +131,7 @@ def articles_depuis_dpgf(structure: dict, lot: str | None, doc_id: str, relpath:
                         or titre or '')[:200],
             'numero': str(l.get('numero') or '')[:40], 'designation': re.sub(r'^[\s•·▪■\-–*]+', '', str(l['designation'])).strip()[:600],
             'unite': str(l.get('unite') or '').strip()[:20], 'qte_dce': q,
-            'famille': famille(l['designation'], titre), 'origine': 'dpgf', 'source_doc': doc_id, 'source_row': l.get('row'),
+            'famille': famille(l['designation'], titre, regles), 'origine': 'dpgf', 'source_doc': doc_id, 'source_row': l.get('row'),
             'source_relpath': relpath})
     return out
 

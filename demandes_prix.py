@@ -36,21 +36,30 @@ def _court(texte: str, n: int = 60) -> str:
     return texte if len(texte) <= n else texte[:n].rsplit(' ', 1)[0].rstrip(' ,;:-—') + '…'
 
 
+MODELE_DEFAUT = {
+    'objet': 'Demande de prix — {affaire_courte}{lot_tiret}',
+    'message': "Bonjour{contact_espace},\n\nMerci de nous transmettre votre meilleur prix pour les {nb} article(s) du tableau joint{avant_le}.\n\n"
+               "Affaire : {affaire}{lot_minuscule}\nÀ compléter dans le tableau : prix unitaire HT, marque / référence, délai.\n{consignes}\n\n"
+               "Cordialement,\n{signature}",
+}
+
+
 def message_defaut(consultation: str, objet_marche: str, lot: str, intitule_lot: str, n_articles: int, echeance: str,
-                   consignes: str, contact: str, signature: str) -> tuple[str, str]:
-    """Objet et corps courts proposés ; SIE les relit et les modifie avant l'envoi."""
+                   consignes: str, contact: str, signature: str, modele_objet: str = '', modele_message: str = '') -> tuple[str, str]:
+    """Objet et corps proposés à partir du modèle (réglable dans Paramètres) ; SIE les relit avant l'envoi.
+    Repères : {affaire} {affaire_courte} {lot} {intitule_lot} {nb} {date} {contact} {consignes} {signature}."""
     affaire = objet_marche or consultation
-    objet = f'Demande de prix — {_court(affaire)}' + (f' — Lot {lot}' if lot else '')
     date = date_fr(echeance) if echeance else ''
-    lignes = [f'Bonjour{" " + contact if contact else ""},', '',
-              f'Merci de nous transmettre votre meilleur prix pour les {n_articles} article(s) du tableau joint'
-              + (f' avant le {date}' if date else '') + '.', '',
-              f'Affaire : {affaire}' + (f' — lot {lot}' if lot else ''),
-              'À compléter dans le tableau : prix unitaire HT, marque / référence, délai.']
-    if consignes.strip():
-        lignes += [consignes.strip()]
-    lignes += ['', 'Cordialement,', signature or 'SIE']
-    return objet, '\n'.join(lignes)
+    v = {'affaire': affaire, 'affaire_courte': _court(affaire), 'lot': lot, 'intitule_lot': intitule_lot, 'nb': n_articles, 'date': date,
+         'contact': contact, 'consignes': consignes.strip(), 'signature': signature or 'SIE', 'consultation': consultation,
+         'lot_tiret': f' — Lot {lot}' if lot else '', 'lot_minuscule': f' — lot {lot}' if lot else '',
+         'contact_espace': ' ' + contact if contact else '', 'avant_le': f' avant le {date}' if date else ''}
+
+    def remplir(modele):
+        return re.sub(r'\{(\w+)\}', lambda m: str(v.get(m[1], m[0])), modele)
+    objet = remplir(modele_objet or MODELE_DEFAUT['objet'])
+    corps = re.sub(r'\n{3,}', '\n\n', remplir(modele_message or MODELE_DEFAUT['message'])).strip()
+    return objet, corps
 
 
 def tableau_xlsx(consultation: str, objet_marche: str, lot: str, fournisseur: str, echeance: str, articles: list[dict]) -> bytes:

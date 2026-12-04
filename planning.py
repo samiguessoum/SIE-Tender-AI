@@ -60,11 +60,11 @@ def _poids(articles: list[dict]) -> tuple[dict, str]:
     return {}, 'articles'
 
 
-def proposer(duree: int, articles: list[dict]) -> dict:
+def proposer(duree: int, articles: list[dict], part_preparation: float = 0.18, part_reception: float = 0.12) -> dict:
     """Tâches proposées : [{bloc, nom, debut (semaine, 0 = S1), duree, jalon}] et effectif moyen si les heures sont connues."""
     D = max(6, int(duree))
-    prep = max(2, round(D * 0.18))
-    rec = max(2, round(D * 0.12))
+    prep = max(2, round(D * part_preparation))
+    rec = max(2, round(D * part_reception))
     t0, T = prep, max(2, D - prep - rec + 1)
     poids, mode = _poids(articles)
     familles = {a.get('famille') for a in articles}

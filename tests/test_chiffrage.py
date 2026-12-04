@@ -12,7 +12,14 @@ def test_familles():
     assert C.famille('Disjoncteur débrochable 1000A') == 'Tableaux et distribution'
     assert C.famille('Bloc autonome d’éclairage de sécurité') == 'Éclairage de sécurité'
     assert C.famille('Détecteur optique de fumée') == 'Sécurité incendie (SSI)'
-    assert C.famille('Prise RJ45 cat 6A') == 'Appareillage'
+    assert C.famille('Prise RJ45 cat 6A') == 'Courants faibles et VDI'        # fournisseur CFA
+    assert C.famille('Détecteur de présence plafond') == 'Éclairage'          # le mot le plus long l'emporte
+    assert C.famille('Détecteur bi volumétrique') == 'Sûreté (accès, intrusion, vidéo)'
+    assert C.famille('Diffuseurs visuels d’alarme feu') == 'Sécurité incendie (SSI)'
+    assert C.famille('Coffret prises de courants (type 3-1)') == 'Tableaux et distribution'
+    assert C.famille('Signalisation lumineuse (Verrine)') == 'Divers'
+    perso = C.regles_familles([('Éclairage', 'verrine, luminaire*')])
+    assert C.famille('Signalisation lumineuse (Verrine)', regles=perso) == 'Éclairage' and C.famille('Luminaires LED', regles=perso) == 'Éclairage'
     assert C.famille('Réalisation des études d’exécution') == 'Études, essais et prestations'
     assert C.famille('Truc inconnu') == 'Divers'
 

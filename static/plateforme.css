@@ -286,3 +286,6 @@ tr.pf-incomplet .pf-des div{color:#3d4a60}
 .pf-mem-plan{border:1px solid var(--line);border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:6px}.pf-mem-plan.on{border-color:#1f4e8c;background:#f3f7fc}
 .pf-mem-plan .btn{align-self:flex-start}.pf-rouge{color:#b3261e}
 .pf-mem-rubs{display:flex;flex-direction:column;gap:6px}.pf-mem-rub{display:flex;gap:8px;align-items:baseline;font-size:13px}.pf-mem-rub span:nth-child(2){flex:1}
+/* Paramètres : règles */
+.pf-reg-fam{display:grid;grid-template-columns:230px 1fr 24px;gap:8px;align-items:start}.pf-reg-fam textarea{font-size:12.5px}
+@media (max-width:800px){.pf-reg-fam{grid-template-columns:1fr 24px}.pf-reg-fam textarea{grid-column:1}}

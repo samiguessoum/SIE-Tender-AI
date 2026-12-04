@@ -956,6 +956,185 @@ CHAMPS_ARTICLE = {'lot': str, 'section': str, 'numero': str, 'designation': str,
                   'valide': int, 'ordre': float}
 
 
+REGLES_DEFAUT = {'planning_preparation': 18, 'planning_reception': 12, 'demandes_objet': '', 'demandes_message': ''}
+
+
+def _parametre(cle, defaut=None):
+    with db() as cx:
+        r = cx.execute('SELECT valeur FROM parametres WHERE cle=?', (cle,)).fetchone()
+    return r['valeur'] if r and r['valeur'] not in (None, '') else defaut
+
+
+def _familles():
+    try:
+        f = json.loads(_parametre('chiffrage.familles', 'null'))
+        return [(str(n), str(m)) for n, m in f] if f else list(chiffrage.FAMILLES_DEFAUT)
+    except (ValueError, TypeError):
+        return list(chiffrage.FAMILLES_DEFAUT)
+
+
+def _regles_familles():
+    return chiffrage.regles_familles(_familles())
+
+
+def _regles():
+    r = dict(REGLES_DEFAUT)
+    for k in r:
+        v = _parametre('regles.' + k)
+        if v is not None:
+            r[k] = float(v) if isinstance(REGLES_DEFAUT[k], (int, float)) else v
+    return r
+
+
+@app.get('/api/parametres/regles')
+def regles_lire():
+    return {**_regles(), 'familles': [{'nom': n, 'mots': m} for n, m in _familles()],
+            'familles_defaut': [{'nom': n, 'mots': m} for n, m in chiffrage.FAMILLES_DEFAUT],
+            'modele_demande_defaut': demandes_prix.MODELE_DEFAUT}
+
+
+@app.put('/api/parametres/regles')
+async def regles_enregistrer(request: Request):
+    # Règles réglables par SIE : planning, modèle du message de demande de prix, familles d'articles
+    b = await request.json()
+    with LOCK, db() as cx:
+        ecrire = lambda k, v: cx.execute('INSERT INTO parametres(cle,valeur) VALUES (?,?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur', (k, v))
+        for k in ('planning_preparation', 'planning_reception'):
+            if k in b:
+                v = float(str(b[k]).replace(',', '.'))
+                if not 0 < v < 60:
+                    raise HTTPException(400, 'Pourcentage entre 1 et 59')
+                ecrire('regles.' + k, str(v))
+        for k in ('demandes_objet', 'demandes_message'):
+            if k in b:
+                ecrire('regles.' + k, str(b[k] or '')[:5000])
+        if 'familles' in b:
+            f = b['familles']
+            if f is None:
+                ecrire('chiffrage.familles', '')
+            else:
+                propre = [[str(x.get('nom') or '').strip()[:80], str(x.get('mots') or '')[:3000]] for x in f if str(x.get('nom') or '').strip()]
+                if not propre:
+                    raise HTTPException(400, 'Au moins une famille')
+                ecrire('chiffrage.familles', json.dumps(propre, ensure_ascii=False))
+    return regles_lire()
+
+
+@app.post('/api/parametres/familles/reclasser')
+def familles_reclasser():
+    # Reclasse tous les articles avec les familles en vigueur
+    regles = _regles_familles()
+    with db() as cx:
+        arts = cx.execute('SELECT id, designation, section, famille FROM articles').fetchall()
+    maj = [(chiffrage.famille(a['designation'], a['section'] or '', regles), a['id']) for a in arts]
+    maj = [(f, i) for (f, i), a in zip(maj, arts) if f != a['famille']]
+    with LOCK, db() as cx:
+        cx.executemany('UPDATE articles SET famille=? WHERE id=?', maj)
+    return {'articles': len(arts), 'reclasses': len(maj)}
+
+
+@app.get('/api/parametres/export.json')
+def parametres_export():
+    # Paramètres de SIE (référentiels, règles, contenus du mémoire) pour sauvegarde ou transfert vers un autre poste
+    etat = get_state() or {}
+    with db() as cx:
+        params = {r['cle']: r['valeur'] for r in cx.execute('SELECT * FROM parametres').fetchall()}
+        blocs = [dict(r) for r in cx.execute('SELECT cle, titre, contenu FROM memoire_blocs ORDER BY id').fetchall()]
+    contenu = json.dumps({'format': 'sie-parametres', 'version': 1, 'date': timestamp(), 'parametres': params, 'memoire_blocs': blocs,
+                          'sieSettings': etat.get('sieSettings') or {}}, ensure_ascii=False, indent=2)
+    return Response(contenu, media_type='application/json',
+                    headers={'Content-Disposition': f"attachment; filename=SIE_parametres_{datetime.now().date().isoformat()}.json"})
+
+
+@app.post('/api/parametres/import.json')
+async def parametres_import(file: UploadFile = File(...)):
+    # Restaure les paramètres et les contenus du mémoire ; renvoie les référentiels que l'interface réapplique.
+    try:
+        d = json.loads((await file.read(5 * 1024 * 1024)).decode('utf-8'))
+        assert d.get('format') == 'sie-parametres'
+    except Exception:
+        raise HTTPException(400, 'Fichier de paramètres SIE invalide')
+    with LOCK, db() as cx:
+        for k, v in (d.get('parametres') or {}).items():
+            cx.execute('INSERT INTO parametres(cle,valeur) VALUES (?,?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur', (str(k)[:120], v))
+        existants = {(r['titre'], r['contenu']) for r in cx.execute('SELECT titre, contenu FROM memoire_blocs').fetchall()}
+        n = 0
+        for b in d.get('memoire_blocs') or []:
+            if (b.get('titre'), b.get('contenu')) not in existants:
+                cx.execute('INSERT INTO memoire_blocs(cle,titre,contenu,updated) VALUES (?,?,?,?)', (b.get('cle') or '', b.get('titre') or 'Contenu', b.get('contenu') or '', timestamp()))
+                n += 1
+    return {'parametres': len(d.get('parametres') or {}), 'blocs_ajoutes': n, 'sieSettings': d.get('sieSettings') or {}}
+
+
+@app.get('/api/sauvegarde.zip')
+def sauvegarde():
+    # Copie cohérente de la base (sqlite backup) ; les fichiers importés (DCE, devis…) restent dans le dossier de données.
+    tmp = TEMP / (uuid.uuid4().hex + '.db')
+    with db() as cx:
+        dest = sqlite3.connect(tmp)
+        cx.backup(dest)
+        dest.close()
+    archive = TEMP / (uuid.uuid4().hex + '.zip')
+    with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED) as z:
+        z.write(tmp, 'sie.db')
+        z.writestr('LISEZ-MOI.txt', 'Sauvegarde de la base SIE Tender Intelligence (' + timestamp() + ' UTC).\n'
+                   'Pour restaurer : arrêter le serveur, remplacer sie.db dans le dossier de données, relancer.\n'
+                   'Les fichiers importés (DCE, devis, pièces) sont dans le dossier files/ du dossier de données : à sauvegarder aussi.')
+    tmp.unlink(missing_ok=True)
+    return FileResponse(archive, filename=f'SIE_sauvegarde_{datetime.now().date().isoformat()}.zip', media_type='application/zip',
+                        background=BackgroundTask(lambda: archive.unlink(missing_ok=True)))
+
+
+@app.get('/api/fournisseurs/export.xlsx')
+def fournisseurs_export():
+    from openpyxl import Workbook
+    sup = ((get_state() or {}).get('sieSettings') or {}).get('suppliers') or []
+    wb = Workbook()
+    ws = wb.active
+    ws.title = 'Fournisseurs'
+    ws.append(['Raison sociale', 'Spécialités', 'Statut', 'Contact', 'Fonction', 'E-mail', 'Téléphone'])
+    for f in sup:
+        for c in (f.get('contacts') or [{}]):
+            ws.append([f.get('name', ''), f.get('specialties', ''), f.get('status', ''), c.get('name', ''), c.get('role', ''), c.get('email', ''), c.get('phone', '')])
+    for col, w in zip('ABCDEFG', (34, 40, 10, 24, 18, 32, 16)):
+        ws.column_dimensions[col].width = w
+    mem = io.BytesIO()
+    wb.save(mem)
+    return Response(mem.getvalue(), media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                    headers={'Content-Disposition': 'attachment; filename=SIE_fournisseurs.xlsx'})
+
+
+@app.post('/api/fournisseurs/lire')
+async def fournisseurs_lire(file: UploadFile = File(...)):
+    # Lit une liste de fournisseurs (Excel) : une ligne par contact ; l'interface fusionne avec le référentiel.
+    from openpyxl import load_workbook
+    try:
+        ws = load_workbook(io.BytesIO(await file.read(10 * 1024 * 1024)), read_only=True, data_only=True).active
+        rows = [[str(v).strip() if v is not None else '' for v in r] for r in ws.iter_rows(values_only=True)]
+    except Exception:
+        raise HTTPException(400, 'Fichier Excel illisible')
+    if not rows:
+        raise HTTPException(400, 'Fichier vide')
+    t = [chiffrage._norm(x) for x in rows[0]]
+    col = lambda *mots: next((i for i, x in enumerate(t) if any(m in x for m in mots)), None)
+    c = {'name': col('raison', 'societe', 'fournisseur', 'nom'), 'specialties': col('special', 'famille', 'metier'), 'contact': col('contact', 'interlocuteur'),
+         'role': col('fonction', 'poste'), 'email': col('mail', 'courriel'), 'phone': col('tel', 'phone', 'portable')}
+    if c['name'] is None:
+        raise HTTPException(400, 'Colonne « Raison sociale » introuvable en première ligne')
+    if c['contact'] == c['name']:
+        c['contact'] = None
+    four = {}
+    for r in rows[1:]:
+        g = lambda k: r[c[k]] if c[k] is not None and c[k] < len(r) else ''
+        nom = g('name')
+        if not nom:
+            continue
+        f = four.setdefault(nom.lower(), {'name': nom, 'specialties': g('specialties'), 'contacts': []})
+        if any((g('contact'), g('email'), g('phone'))):
+            f['contacts'].append({'name': g('contact'), 'role': g('role'), 'email': g('email'), 'phone': g('phone')})
+    return {'fournisseurs': list(four.values())}
+
+
 def _param_globaux():
     with db() as cx:
         rows = {r['cle']: r['valeur'] for r in cx.execute("SELECT * FROM parametres WHERE cle LIKE 'chiffrage.%'").fetchall()}
@@ -1023,7 +1202,7 @@ async def chiffrage_depuis_dpgf(consultation: str, request: Request):
         except Exception as exc:
             erreurs.append({'fichier': e['relpath'].rsplit('/', 1)[-1], 'erreur': str(exc)})
             continue
-        arts = chiffrage.articles_depuis_dpgf(structure, lot, row['id'], e['relpath'])
+        arts = chiffrage.articles_depuis_dpgf(structure, lot, row['id'], e['relpath'], _regles_familles())
         if len(choix) > 1:
             court = re.sub(r'\.(xlsx|xlsm)$', '', e['relpath'].rsplit('/', 1)[-1], flags=re.I)[:60]
             for a in arts:
@@ -1064,7 +1243,7 @@ async def chiffrage_ajouter(consultation: str, request: Request):
         raise HTTPException(400, f'Valeur invalide : {exc}')
     if not a.get('designation'):
         raise HTTPException(400, 'Désignation obligatoire')
-    a.setdefault('famille', chiffrage.famille(a['designation'], a.get('section', '')))
+    a.setdefault('famille', chiffrage.famille(a['designation'], a.get('section', ''), _regles_familles()))
     with LOCK, db() as cx:
         if 'ordre' not in a:
             a['ordre'] = (cx.execute('SELECT MAX(ordre) FROM articles WHERE consultation=? AND lot=?', (consultation, a.get('lot', ''))).fetchone()[0] or 0) + 1
@@ -1164,7 +1343,7 @@ async def chiffrage_metre(consultation: str, request: Request):
                     ordre += 1
                     cx.execute('INSERT INTO articles(consultation,lot,ordre,section,numero,designation,unite,qte_sie,famille,origine,updated) '
                                'VALUES (?,?,?,?,?,?,?,?,?,?,?)', (consultation, lot, ordre, 'Ajouts du métré SIE', l['reference'], l['designation'],
-                                                                  l['unite'], l['quantite'], chiffrage.famille(l['designation']), 'métré', ts))
+                                                                  l['unite'], l['quantite'], chiffrage.famille(l['designation'], '', _regles_familles()), 'métré', ts))
         journaliser(consultation, 'chiffrage_metre', {'lot': lot, 'lignes': len(lignes), 'rapprochees': sum(1 for x in res if x['article_id']),
                                                       'ajoutees': sum(1 for x in res if not x['article_id']) if ajouter else 0,
                                                       'fichier': str(body.get('fichier') or '')[:200]})
@@ -1328,7 +1507,7 @@ async def demandes_creer(consultation: str, request: Request):
     objet, message = demandes_prix.message_defaut(consultation, str(b.get('objet_marche') or '').strip()[:300], lot,
                                                   str(b.get('intitule_lot') or '').strip()[:200], len(ok), echeance,
                                                   str(b.get('consignes') or '')[:2000], contact,
-                                                  str(b.get('signature') or '').strip()[:400])
+                                                  str(b.get('signature') or '').strip()[:400], _regles()['demandes_objet'], _regles()['demandes_message'])
     t = timestamp()
     with LOCK, db() as cx:
         did = cx.execute('INSERT INTO demandes_prix(consultation,lot,fournisseur_id,fournisseur,contact,email,objet,message,echeance,created,updated) '
@@ -1492,7 +1671,8 @@ async def planning_proposer(consultation: str, request: Request):
     if not 4 <= duree <= 520:
         raise HTTPException(400, 'Durée en semaines invalide')
     d = chiffrage_liste(consultation)
-    prop = planning.proposer(duree, [a for a in d['articles'] if (a['lot'] or '') == lot])
+    r = _regles()
+    prop = planning.proposer(duree, [a for a in d['articles'] if (a['lot'] or '') == lot], r['planning_preparation'] / 100, r['planning_reception'] / 100)
     date_debut = str(b.get('date_debut') or '')[:10]
     with LOCK, db() as cx:
         cx.execute('INSERT INTO plannings(consultation,lot,date_debut,duree,effectif,base,valide,updated) VALUES (?,?,?,?,?,?,0,?) '
