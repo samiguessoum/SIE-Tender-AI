@@ -126,3 +126,25 @@ function pfComptesCarte(){
  return pfCarte('Comptes',loc?'Comptes locaux (essai sans annuaire Windows).':'Comptes Windows : le rôle vient des groupes de l’annuaire (Administrateur, Chargé d’affaires, Lecture seule). « Couper l’accès » retire l’accès à l’outil sans toucher au compte Windows.','',
   `<div class="card-body"><div class="table-wrap"><table class="pf-table"><thead><tr><th>Personne</th><th>Rôle</th><th>Dernière connexion</th><th></th></tr></thead><tbody>${D.comptes.map(ligne).join('')||'<tr><td colspan="4" class="muted">Aucun compte encore connecté.</td></tr>'}</tbody></table></div>${ajout}</div>`);
 }
+
+// ---------------------------------------------------------------------------------------------- écrans en lecture seule
+// Le serveur refuse toute modification d'un compte « Lecture seule » ; ici, l'écran le montre : champs grisés,
+// boutons d'action désactivés. Restent actifs : navigation, onglets, recherche, filtres, tris, exports et téléchargements.
+const PF_LECTURE_OK=/go\(|pfOuvrir|nglet|[Oo]uvert|[Ff]iltre|\.q=|query|[Tt]ri\b|[Tt]rier|[Rr]echerch|[Ii]mprim|[Ee]xport|[Tt][ée]l[ée]charg|location\.href|window\.open|pfIntegCharger|pfDeconnexion|sieSearchArchives|render\(\)\s*$/;
+function pfVerrouLecture(){
+ const app=document.getElementById('app');if(!app||!sieLectureSeule())return;
+ if(!app.querySelector('.pf-lecture-bandeau'))app.insertAdjacentHTML('afterbegin','<div class="pf-lecture-bandeau">👁 <b>Lecture seule</b> — votre compte consulte sans pouvoir modifier. Pour un accès en modification, demandez à un administrateur.</div>');
+ for(const el of app.querySelectorAll('input,select,textarea')){
+  const h=(el.getAttribute('oninput')||'')+(el.getAttribute('onchange')||'');
+  if(el.type==='search'||/[Rr]echerch/.test(el.placeholder||'')||(h&&PF_LECTURE_OK.test(h)&&!/Persist|QueueSave|sieJson|fetch|Enr\(|Maj\(|Set\(|Edit/.test(h)))continue;
+  el.disabled=true;el.title='Lecture seule';
+ }
+ for(const b of app.querySelectorAll('button,label.btn')){
+  const h=b.getAttribute('onclick')||'';
+  if(h&&PF_LECTURE_OK.test(h)&&!/Supprim|Suppr|Persist|QueueSave|Ajout|Creer|Créer|Enr\(|Maj\(|Valider|valider|Retenir|Importer/.test(h))continue;
+  if(b.closest('.pf-tabs'))continue;
+  b.disabled=true;b.title='Lecture seule';b.classList.add('pf-lecture-off');
+ }
+}
+const pfRenderAvantLecture=render;
+render=function(){pfRenderAvantLecture();try{pfVerrouLecture()}catch(e){console.warn('Lecture seule',e)}};

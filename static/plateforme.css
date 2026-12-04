@@ -289,3 +289,8 @@ tr.pf-incomplet .pf-des div{color:#3d4a60}
 /* Paramètres : règles */
 .pf-reg-fam{display:grid;grid-template-columns:230px 1fr 24px;gap:8px;align-items:start}.pf-reg-fam textarea{font-size:12.5px}
 @media (max-width:800px){.pf-reg-fam{grid-template-columns:1fr 24px}.pf-reg-fam textarea{grid-column:1}}
+
+/* compte en lecture seule */
+.pf-lecture-bandeau{margin:0 0 18px;padding:10px 14px;border-radius:10px;background:#fff7e6;border:1px solid #f1d39a;color:#7a4b00;font-size:13.5px}
+.pf-lecture-off,button.pf-lecture-off:hover{opacity:.45;cursor:not-allowed;pointer-events:none}
+#app input:disabled,#app select:disabled,#app textarea:disabled{background:#f4f6f8;color:#3b4a5c;cursor:not-allowed}
