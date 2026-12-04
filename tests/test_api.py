@@ -439,3 +439,14 @@ def test_dpgf_reprend_le_chiffrage_et_garde_les_saisies_manuelles(client):
     assert client.get(f'/api/dpgf/AO11/{doc}').json()['saisies'][row]['pu']==11.5                     # la saisie manuelle prime
     v=client.put(f'/api/dpgf/AO11/{doc}/saisies',json={'saisies':[{'ligne':int(row),'pu':None}]}).json()
     assert v['saisies'][row]['pu']==24 and v['controles']['montants'][row]==480                       # retour au chiffrage
+
+
+def test_planning_propose_modifie_exporte(client):
+    r=client.post('/api/planning/AO11/proposer',json={'lot':'6','duree':20,'date_debut':'2027-03-01'}).json()
+    assert r['planning']['duree']==20 and r['taches'][0]['nom']=='Relevés sur site' and r['taches'][-1]['jalon'] is True
+    t=r['taches'];t[0]['duree']=3;t.append({'bloc':'travaux','nom':'Travaux de nuit zone B','debut':10,'duree':2})
+    r=client.put('/api/planning/AO11',json={'lot':'6','date_debut':'2027-03-01','duree':20,'taches':t,'valide':True}).json()
+    assert r['planning']['valide']==1 and r['taches'][0]['duree']==3 and r['taches'][-1]['nom']=='Travaux de nuit zone B'
+    assert client.put('/api/planning/AO11',json={'lot':'6','taches':[{'nom':'x','debut':-1,'duree':1}]}).status_code==400
+    x=client.get('/api/planning/AO11/export.xlsx?lot=6')
+    assert x.status_code==200 and 'Planning_SIE_AO11_lot6.xlsx' in x.headers['content-disposition']

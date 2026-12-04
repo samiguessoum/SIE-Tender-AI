@@ -39,7 +39,7 @@ function pfPurger(){
 const pfToutes=()=>[...cases,...state.newCases];
 const pfCas=()=>pfToutes()[state.selected]||null;
 const PF_ETAPES=[['dce','Pièces du DCE'],['analyse','Analyse du DCE'],['fiche','Fiche & GO / NO GO'],['metres','Chiffrage & métrés'],
- ['demandes','Consultation fournisseurs'],['fournisseurs','Prix fournisseurs'],['dpgf','DPGF'],['memoire','Mémoire technique'],['final','Dossier & dépôt']];
+ ['demandes','Consultation fournisseurs'],['fournisseurs','Prix fournisseurs'],['dpgf','DPGF'],['planning','Planning'],['memoire','Mémoire technique'],['final','Dossier & dépôt']];
 const PF_TITRES={dashboard:'Tableau de bord',affaires:'Consultations',parametres:'Paramètres',...Object.fromEntries(PF_ETAPES)};
 let pfOnglets={metres:'',memoire:'redaction'};
 let pfResume={};                     // par consultation : fichiers, alertes, dpgf, contrôle (tableau de bord)
@@ -91,6 +91,7 @@ function pfEtats(id){
   demandes:(()=>{const d=typeof pfDem!=='undefined'&&pfDem.donnees[id];const l=(d&&d.demandes)||[];return l.some(x=>x.statut!=='brouillon')?'fait':l.length?'encours':'afaire'})(),
   fournisseurs:(()=>{const c=typeof pfChif!=='undefined'&&pfChif.donnees[id];const arts=(c&&c.articles)||[];const d=typeof pfPrix!=='undefined'&&pfPrix.donnees[id];const n=((d&&d.devis)||[]).length;if(!arts.length)return n?'encours':'afaire';const p=arts.filter(a=>a.prix_fournisseur!=null).length;return p===arts.length?'fait':(p||n?'encours':'afaire')})(),
   dpgf:(sieDpgfA[id]&&sieDpgfA[id].vue&&sieDpgfA[id].vue.controles.pret)?'fait':(dpgf.some(d=>d.saisies)?'encours':'afaire'),
+  planning:(()=>{if(typeof pfPl==='undefined')return 'afaire';const l=Object.entries(pfPl.donnees).filter(([k])=>k.startsWith(id+'|')).map(([,v])=>v);return l.some(v=>v.planning&&v.planning.valide)?'fait':l.some(v=>(v.taches||[]).length)?'encours':'afaire'})(),
   memoire:memos.some(m=>m.status==='Validé par SIE')?'fait':(rediges?'encours':'afaire'),
   final:ctl&&ctl.verdict==='pret'?'fait':(nb(['reponse','memoire','autre'])?'encours':'afaire'),
   _ouvertes:ouvertes,_verdict:ctl&&ctl.verdict,_libelle:ctl&&ctl.libelle,_fichiers:fichiers.length

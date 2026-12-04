@@ -267,3 +267,13 @@ tr.pf-incomplet .pf-des div{color:#3d4a60}
 .pf-dp-cell{display:flex;align-items:center;gap:4px}.pf-dp-man{background:#fff7d6!important;border-color:#e0b84a!important}
 .pf-dp-tot td{background:#f4f7fb;font-weight:600}.pf-dp-tot.fin td{background:#1f4e8c;color:#fff}
 .pf-dp .pf-cell{width:96px}
+/* Planning */
+.pf-pl{overflow-x:auto}.pf-pl td,.pf-pl th{vertical-align:middle}
+.pf-pl-nom .field{min-width:230px;font-size:12.5px}.pf-pl-n{width:58px}
+.pf-pl-axe{display:flex;font-size:10px;color:#7a8597;font-weight:600}.pf-pl-axe>div{text-align:center;border-left:1px solid #dce4ed;overflow:hidden}
+.pf-pl-axe.s{font-weight:400}
+.pf-pl-track{padding:4px 6px!important}
+.pf-pl-grille{position:relative;height:20px;cursor:pointer;background-image:linear-gradient(to right,#dce4ed 1px,transparent 1px);background-color:#fafbfd;border-radius:3px}
+.pf-pl-barre{position:absolute;top:3px;height:14px;border-radius:3px;pointer-events:none}
+.pf-pl-barre.preparation{background:#7fa7d9}.pf-pl-barre.travaux{background:#1f4e8c}.pf-pl-barre.reception{background:#3e9b6a}
+.pf-pl-barre.jalon{background:#e0a020;transform:rotate(45deg) scale(.7)}

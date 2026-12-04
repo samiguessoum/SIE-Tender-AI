@@ -202,7 +202,7 @@ const pfIALect={},pfIAChargees={};
 const PF_IA_SECTIONS={fiche_lot:[['perimetre','Périmètre du lot'],['equipements','Principaux équipements'],['marques_imposees','Marques et références'],['exigences','Exigences, normes, essais'],['interfaces','Interfaces avec les autres lots'],['points_attention','Points d’attention']],
  regles_memoire:[['forme','Forme'],['plan_impose','Plan imposé'],['contenu_attendu','Contenu attendu']],qr_lot:[['qr','Ce que changent les questions-réponses']]};
 function pfIACharger(id){if(pfIAChargees[id])return;pfIAChargees[id]=true;
- sieJson('/api/ia/'+encodeURIComponent(id)+'/analyses').then(r=>{for(const x of r.analyses||[])pfIALect[id+'|'+x.tache+'|'+(x.lot||'')]=x;if(state.view==='analyse')render()}).catch(()=>{})}
+ sieJson('/api/ia/'+encodeURIComponent(id)+'/analyses').then(r=>{for(const x of r.analyses||[])pfIALect[id+'|'+x.tache+'|'+(x.lot||'')]=x;if(['analyse','fiche','metres','planning'].includes(state.view))render()}).catch(()=>{})}
 async function pfIALire(tache,lot,forcer){
  const id=sieCurrentId(),k=id+'|'+tache+'|'+(lot||'');
  pfIALect[k]={...(pfIALect[k]||{}),encours:true,erreur:''};render();

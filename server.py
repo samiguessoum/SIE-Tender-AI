@@ -34,6 +34,7 @@ import redaction_ia
 import analyse_ia
 import demandes_prix
 import devis_fournisseurs
+import planning
 import chiffrage
 
 ROOT = Path(__file__).resolve().parent
@@ -143,6 +144,13 @@ def setup():
                    'pu REAL, marque TEXT NOT NULL DEFAULT \'\', delai TEXT NOT NULL DEFAULT \'\', remarque TEXT NOT NULL DEFAULT \'\', score REAL, '
                    'rattachement TEXT NOT NULL DEFAULT \'auto\')')
         cx.execute('CREATE INDEX IF NOT EXISTS devis_consultation ON devis(consultation, lot)')
+        # Planning prévisionnel par lot : paramètres et tâches (semaine de début, durée en semaines)
+        cx.execute('CREATE TABLE IF NOT EXISTS plannings (consultation TEXT NOT NULL, lot TEXT NOT NULL DEFAULT \'\', date_debut TEXT NOT NULL DEFAULT \'\', '
+                   'duree INTEGER, effectif REAL, base TEXT NOT NULL DEFAULT \'\', valide INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL, '
+                   'PRIMARY KEY (consultation, lot))')
+        cx.execute('CREATE TABLE IF NOT EXISTS planning_taches (id INTEGER PRIMARY KEY AUTOINCREMENT, consultation TEXT NOT NULL, lot TEXT NOT NULL DEFAULT \'\', '
+                   'ordre INTEGER NOT NULL, bloc TEXT NOT NULL, nom TEXT NOT NULL, debut INTEGER NOT NULL, duree INTEGER NOT NULL, jalon INTEGER NOT NULL DEFAULT 0)')
+        cx.execute('CREATE INDEX IF NOT EXISTS planning_taches_lot ON planning_taches(consultation, lot, ordre)')
         # prix retenu : ligne de devis d'où vient le prix fournisseur de l'article (vide = saisi à la main)
         if 'prix_ligne' not in {r[1] for r in cx.execute('PRAGMA table_info(articles)')}:
             cx.execute('ALTER TABLE articles ADD COLUMN prix_ligne INTEGER')
@@ -1418,6 +1426,113 @@ async def demandes_envoyer(consultation: str, demande_id: int):
         cx.execute("UPDATE demandes_prix SET statut='envoyee', mode_envoi='smtp', envoyee=?, updated=? WHERE id=?", (timestamp(), timestamp(), demande_id))
     journaliser(consultation, 'demande_prix_envoyee', {'id': demande_id, 'fournisseur': d['fournisseur'], 'a': d['email'], 'articles': len(d['articles'])})
     return demandes_liste(consultation)
+
+
+# ---------------------------------------------------------------------------- Planning prévisionnel
+def _lot_propre(lot):
+    return re.sub(r'[^0-9A-Za-z.]', '', str(lot or ''))[:12]
+
+
+def _delai_dce(consultation):
+    with db() as cx:
+        an = cx.execute('SELECT resultat FROM analyses WHERE consultation=? ORDER BY id DESC LIMIT 1', (consultation,)).fetchone()
+    if not an:
+        return None
+    f = analyse_dce.appliquer_champs(json.loads(an['resultat']), _champs(consultation))['fiche']
+    d = f.get('delai_execution') or {}
+    return d.get('valeur') if d.get('statut') == 'extrait' else None
+
+
+def _planning(consultation, lot):
+    with db() as cx:
+        p = cx.execute('SELECT * FROM plannings WHERE consultation=? AND lot=?', (consultation, lot)).fetchone()
+        t = [dict(r) for r in cx.execute('SELECT * FROM planning_taches WHERE consultation=? AND lot=? ORDER BY ordre, id', (consultation, lot)).fetchall()]
+    for x in t:
+        x['jalon'] = bool(x['jalon'])
+    delai = _delai_dce(consultation)
+    return {'planning': dict(p) if p else None, 'taches': t, 'delai_dce': delai, 'semaines_dce': planning.semaines(delai)}
+
+
+def _ecrire_taches(cx, consultation, lot, taches):
+    cx.execute('DELETE FROM planning_taches WHERE consultation=? AND lot=?', (consultation, lot))
+    for i, t in enumerate(taches):
+        bloc = t.get('bloc') if t.get('bloc') in dict(planning.BLOCS) else 'travaux'
+        nom = str(t.get('nom') or '').strip()[:200] or 'Tâche'
+        debut, duree = int(t.get('debut') or 0), int(t.get('duree') or 1)
+        if not (0 <= debut <= 520 and 1 <= duree <= 520):
+            raise HTTPException(400, f'Semaines invalides pour « {nom} »')
+        cx.execute('INSERT INTO planning_taches(consultation,lot,ordre,bloc,nom,debut,duree,jalon) VALUES (?,?,?,?,?,?,?,?)',
+                   (consultation, lot, i, bloc, nom, debut, duree, 1 if t.get('jalon') else 0))
+
+
+@app.get('/api/planning/{consultation}')
+def planning_lire(consultation: str, lot: str = ''):
+    safe_id(consultation)
+    return _planning(consultation, _lot_propre(lot))
+
+
+@app.post('/api/planning/{consultation}/proposer')
+async def planning_proposer(consultation: str, request: Request):
+    # Proposition par algorithme (délai du DCE, poids des familles du chiffrage). Remplace les tâches du lot.
+    safe_id(consultation)
+    b = await request.json()
+    lot = _lot_propre(b.get('lot'))
+    duree = int(b.get('duree') or 0) or planning.semaines(_delai_dce(consultation)) or 26
+    if not 4 <= duree <= 520:
+        raise HTTPException(400, 'Durée en semaines invalide')
+    d = chiffrage_liste(consultation)
+    prop = planning.proposer(duree, [a for a in d['articles'] if (a['lot'] or '') == lot])
+    date_debut = str(b.get('date_debut') or '')[:10]
+    with LOCK, db() as cx:
+        cx.execute('INSERT INTO plannings(consultation,lot,date_debut,duree,effectif,base,valide,updated) VALUES (?,?,?,?,?,?,0,?) '
+                   'ON CONFLICT(consultation,lot) DO UPDATE SET date_debut=excluded.date_debut, duree=excluded.duree, effectif=excluded.effectif, '
+                   'base=excluded.base, valide=0, updated=excluded.updated', (consultation, lot, date_debut, prop['duree'], prop['effectif'], prop['base'], timestamp()))
+        _ecrire_taches(cx, consultation, lot, prop['taches'])
+    journaliser(consultation, 'planning_propose', {'lot': lot, 'duree': prop['duree'], 'taches': len(prop['taches']), 'base': prop['base']})
+    return _planning(consultation, lot)
+
+
+@app.put('/api/planning/{consultation}')
+async def planning_enregistrer(consultation: str, request: Request):
+    # Planning corrigé par SIE : paramètres et liste complète des tâches
+    safe_id(consultation)
+    b = await request.json()
+    lot = _lot_propre(b.get('lot'))
+    date_debut = str(b.get('date_debut') or '')[:10]
+    if date_debut and not demandes_prix.date_fr(date_debut):
+        raise HTTPException(400, 'Date de démarrage invalide')
+    try:
+        effectif = None if b.get('effectif') in (None, '') else float(str(b['effectif']).replace(',', '.'))
+        duree = int(b.get('duree') or 0) or None
+    except ValueError:
+        raise HTTPException(400, 'Nombre attendu')
+    taches = b.get('taches')
+    if not isinstance(taches, list) or len(taches) > 300:
+        raise HTTPException(400, 'Liste de tâches attendue')
+    with LOCK, db() as cx:
+        cx.execute('INSERT INTO plannings(consultation,lot,date_debut,duree,effectif,valide,updated) VALUES (?,?,?,?,?,?,?) '
+                   'ON CONFLICT(consultation,lot) DO UPDATE SET date_debut=excluded.date_debut, duree=excluded.duree, effectif=excluded.effectif, '
+                   'valide=excluded.valide, updated=excluded.updated', (consultation, lot, date_debut, duree, effectif, 1 if b.get('valide') else 0, timestamp()))
+        _ecrire_taches(cx, consultation, lot, taches)
+    if b.get('valide'):
+        journaliser(consultation, 'planning_valide', {'lot': lot, 'taches': len(taches)})
+    return _planning(consultation, lot)
+
+
+@app.get('/api/planning/{consultation}/export.xlsx')
+def planning_export(consultation: str, lot: str = ''):
+    safe_id(consultation)
+    lot = _lot_propre(lot)
+    p = _planning(consultation, lot)
+    if not p['taches']:
+        raise HTTPException(404, 'Aucun planning pour ce lot')
+    objet = analyses_resume()['consultations'].get(consultation, {}).get('objet') or consultation
+    pl = p['planning'] or {}
+    titre = f'Planning prévisionnel SIE — {objet}' + (f' — Lot {lot}' if lot else '')
+    contenu = planning.export_xlsx(titre, pl.get('date_debut') or '', pl.get('duree') or 0, p['taches'], pl.get('effectif'))
+    nom = f'Planning_SIE_{consultation}' + (f'_lot{lot}' if lot else '') + '.xlsx'
+    return Response(contenu, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                    headers={'Content-Disposition': "attachment; filename*=utf-8''" + quote(nom)})
 
 
 # ---------------------------------------------------------------------------- Prix fournisseurs : devis reçus, comparatif, prix retenu
