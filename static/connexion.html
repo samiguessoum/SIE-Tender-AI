@@ -40,6 +40,7 @@
 </main>
 <script>
 'use strict';
+fetch('/api/auth/mode').then(r=>r.json()).then(m=>{if(m.mode==='locale')document.getElementById('intro').textContent='Utilisez le compte créé pour vous dans l’outil (essai sans annuaire Windows).'}).catch(()=>{});
 fetch('/api/auth/moi').then(r=>r.ok?r.json():null).then(m=>{
  if(m&&(m.mode==='aucune'||m.identifiant))location.replace('/');
 }).catch(()=>{});

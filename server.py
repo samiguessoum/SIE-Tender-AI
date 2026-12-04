@@ -752,6 +752,11 @@ def deconnexion(request: Request):
     return r
 
 
+@app.get('/api/auth/mode')
+def auth_mode():
+    return {'mode': MODE_AUTH}
+
+
 @app.get('/api/auth/moi')
 def moi(request: Request):
     u = _session(request.cookies.get(auth.COOKIE)) if MODE_AUTH != 'aucune' else UTILISATEUR.get()
