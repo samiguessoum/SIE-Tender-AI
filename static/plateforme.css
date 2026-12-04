@@ -257,3 +257,9 @@ tr.pf-incomplet .pf-des div{color:#3d4a60}
 .pf-dem-pli{border:0;background:none;padding:0;cursor:pointer;color:inherit;font:inherit}
 .pf-dem-nsel{color:#1f4e8c}
 .pf-dem-art td:nth-child(3){padding-left:22px}
+/* Prix fournisseurs */
+.pf-prix-drop{align-self:end;padding:10px}.pf-prix-art{max-width:340px;font-size:12.5px}
+.pf-offre{border:1px solid #d3dbe6;background:#fff;border-radius:7px;padding:4px 8px;font:inherit;font-size:12.5px;cursor:pointer;white-space:nowrap;color:inherit}
+.pf-offre:hover{border-color:#1f4e8c}.pf-offre.min{background:#e8f6ee;border-color:#7cc49a}
+.pf-offre.on{background:#1f4e8c;border-color:#1f4e8c;color:#fff;font-weight:600}
+.pf-prix-comp{max-height:640px;overflow:auto}.pf-prix-comp thead th{position:sticky;top:0;background:#fff;z-index:1}

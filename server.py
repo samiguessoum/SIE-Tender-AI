@@ -33,6 +33,7 @@ import controle_final
 import redaction_ia
 import analyse_ia
 import demandes_prix
+import devis_fournisseurs
 import chiffrage
 
 ROOT = Path(__file__).resolve().parent
@@ -134,6 +135,17 @@ def setup():
         cx.execute('CREATE INDEX IF NOT EXISTS demandes_consultation ON demandes_prix(consultation, lot)')
         cx.execute('CREATE TABLE IF NOT EXISTS demandes_lignes (demande_id INTEGER NOT NULL REFERENCES demandes_prix(id) ON DELETE CASCADE, '
                    'article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE, PRIMARY KEY (demande_id, article_id))')
+        # Devis reçus des fournisseurs : une ligne lue = un prix, rattachée (ou non) à un article du chiffrage
+        cx.execute('CREATE TABLE IF NOT EXISTS devis (id INTEGER PRIMARY KEY AUTOINCREMENT, consultation TEXT NOT NULL, lot TEXT NOT NULL DEFAULT \'\', '
+                   'demande_id INTEGER, fournisseur TEXT NOT NULL, doc_id TEXT, fichier TEXT NOT NULL DEFAULT \'\', created TEXT NOT NULL)')
+        cx.execute('CREATE TABLE IF NOT EXISTS devis_lignes (id INTEGER PRIMARY KEY AUTOINCREMENT, devis_id INTEGER NOT NULL REFERENCES devis(id) ON DELETE CASCADE, '
+                   'article_id INTEGER REFERENCES articles(id) ON DELETE SET NULL, rang INTEGER, designation TEXT NOT NULL, quantite REAL, unite TEXT NOT NULL DEFAULT \'\', '
+                   'pu REAL, marque TEXT NOT NULL DEFAULT \'\', delai TEXT NOT NULL DEFAULT \'\', remarque TEXT NOT NULL DEFAULT \'\', score REAL, '
+                   'rattachement TEXT NOT NULL DEFAULT \'auto\')')
+        cx.execute('CREATE INDEX IF NOT EXISTS devis_consultation ON devis(consultation, lot)')
+        # prix retenu : ligne de devis d'où vient le prix fournisseur de l'article (vide = saisi à la main)
+        if 'prix_ligne' not in {r[1] for r in cx.execute('PRAGMA table_info(articles)')}:
+            cx.execute('ALTER TABLE articles ADD COLUMN prix_ligne INTEGER')
         # Corrections manuelles du classement des pièces du DCE (type et/ou lot), réappliquées à chaque analyse
         cx.execute('CREATE TABLE IF NOT EXISTS pieces_corrections (consultation TEXT NOT NULL, relpath TEXT NOT NULL, type TEXT, lot TEXT, '
                    'auteur TEXT NOT NULL DEFAULT \'\', created TEXT NOT NULL, PRIMARY KEY (consultation, relpath))')
@@ -1018,6 +1030,8 @@ async def chiffrage_modifier(consultation: str, article_id: int, request: Reques
         raise HTTPException(400, 'Rien à modifier')
     if 'designation' in a and not a['designation']:
         raise HTTPException(400, 'Désignation obligatoire')
+    if 'prix_fournisseur' in a and 'prix_ligne' not in body:
+        a['prix_ligne'] = None
     with LOCK, db() as cx:
         n = cx.execute(f"UPDATE articles SET {', '.join(k + '=?' for k in a)}, updated=? WHERE consultation=? AND id=?",
                        [*a.values(), timestamp(), consultation, article_id]).rowcount
@@ -1084,6 +1098,8 @@ async def chiffrage_metre(consultation: str, request: Request):
                 l = x['ligne']
                 if x['article_id']:
                     champs = {k: l[k] for k in ('heures', 'prix_fournisseur', 'coef') if k in l}
+                    if 'prix_fournisseur' in champs:
+                        champs['prix_ligne'] = None
                     if l['quantite'] is not None:
                         champs['qte_sie'] = l['quantite']
                     if champs:
@@ -1365,6 +1381,171 @@ async def demandes_envoyer(consultation: str, demande_id: int):
         cx.execute("UPDATE demandes_prix SET statut='envoyee', mode_envoi='smtp', envoyee=?, updated=? WHERE id=?", (timestamp(), timestamp(), demande_id))
     journaliser(consultation, 'demande_prix_envoyee', {'id': demande_id, 'fournisseur': d['fournisseur'], 'a': d['email'], 'articles': len(d['articles'])})
     return demandes_liste(consultation)
+
+
+# ---------------------------------------------------------------------------- Prix fournisseurs : devis reçus, comparatif, prix retenu
+def _devis(consultation):
+    with db() as cx:
+        dv = [dict(r) for r in cx.execute('SELECT * FROM devis WHERE consultation=? ORDER BY id', (consultation,)).fetchall()]
+        lg = [dict(r) for r in cx.execute('SELECT l.* FROM devis_lignes l JOIN devis d ON d.id=l.devis_id WHERE d.consultation=? ORDER BY l.devis_id, l.rang, l.id',
+                                          (consultation,)).fetchall()]
+        existants = {r[0] for r in cx.execute('SELECT id FROM articles WHERE consultation=?', (consultation,))}
+    for d in dv:
+        d['lignes'] = [l for l in lg if l['devis_id'] == d['id']]
+        for l in d['lignes']:
+            if l['article_id'] not in existants:
+                l['article_id'] = None
+        d['rattachees'] = sum(1 for l in d['lignes'] if l['article_id'])
+        d['avec_prix'] = sum(1 for l in d['lignes'] if l['pu'] is not None)
+    return dv
+
+
+@app.get('/api/devis/{consultation}')
+def devis_liste(consultation: str):
+    safe_id(consultation)
+    return {'devis': _devis(consultation)}
+
+
+@app.post('/api/devis/{consultation}')
+async def devis_importer(consultation: str, file: UploadFile = File(...), demande_id: str = Form(''), fournisseur: str = Form(''), lot: str = Form('')):
+    # Lit un devis (Excel, Word, PDF) par algorithme, rattache chaque ligne de prix à un article. Aucun envoi à l'IA.
+    safe_id(consultation)
+    nom = Path(file.filename or 'devis').name
+    contenu = await file.read()
+    await file.close()
+    if len(contenu) > 40 * 1024 * 1024:
+        raise HTTPException(413, 'Fichier trop volumineux')
+    dem = _demande(consultation, int(demande_id)) if demande_id.isdigit() else None
+    four = (dem['fournisseur'] if dem else fournisseur.strip())[:200]
+    if not four:
+        raise HTTPException(400, 'Indiquez le fournisseur ou la demande de prix concernée')
+    lot = dem['lot'] if dem else re.sub(r'[^0-9A-Za-z.]', '', lot)[:12]
+    with tempfile.NamedTemporaryFile(dir=TEMP, delete=False, suffix=Path(nom).suffix) as tmp:
+        tmp.write(contenu)
+        temp = Path(tmp.name)
+    try:
+        try:
+            lignes = await asyncio.to_thread(devis_fournisseurs.lire, nom, contenu, temp)
+        except ValueError as exc:
+            raise HTTPException(415, str(exc))
+        except Exception as exc:
+            raise HTTPException(422, f'Fichier illisible : {type(exc).__name__}')
+        if not lignes:
+            raise HTTPException(422, "Aucun tableau de prix reconnu (il faut une colonne désignation et une colonne prix unitaire). "
+                                     "Saisissez les prix à la main dans le comparatif.")
+        with db() as cx:
+            if dem and dem['articles']:
+                q = ','.join('?' * len(dem['articles']))
+                cand = [dict(r) for r in cx.execute(f'SELECT * FROM articles WHERE id IN ({q})', dem['articles']).fetchall()]
+            else:
+                cand = [dict(r) for r in cx.execute('SELECT * FROM articles WHERE consultation=? AND lot=?', (consultation, lot)).fetchall()]
+        devis_fournisseurs.rapprocher(lignes, cand)
+        doc = record_document(consultation, 'devis', safe_relpath('Devis fournisseurs/' + nom), temp)
+    finally:
+        temp.unlink(missing_ok=True)
+    with LOCK, db() as cx:
+        did = cx.execute('INSERT INTO devis(consultation,lot,demande_id,fournisseur,doc_id,fichier,created) VALUES (?,?,?,?,?,?,?)',
+                         (consultation, lot, dem['id'] if dem else None, four, doc['id'], nom, timestamp())).lastrowid
+        cx.executemany('INSERT INTO devis_lignes(devis_id,article_id,rang,designation,quantite,unite,pu,marque,delai,remarque,score) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                       [(did, l['article_id'], l['rang'], l['designation'][:600], l['quantite'], l['unite'], l['pu'], l['marque'], l['delai'], l['remarque'], l['score'])
+                        for l in lignes])
+        if dem:
+            cx.execute("UPDATE demandes_prix SET statut='repondue', updated=? WHERE id=?", (timestamp(), dem['id']))
+    journaliser(consultation, 'devis_importe', {'id': did, 'fournisseur': four, 'fichier': nom, 'lignes': len(lignes),
+                                                'rattachees': sum(1 for l in lignes if l['article_id'])})
+    return {**devis_liste(consultation), 'importe': did}
+
+
+@app.patch('/api/devis/{consultation}/lignes/{ligne_id}')
+async def devis_ligne_modifier(consultation: str, ligne_id: int, request: Request):
+    # Correction humaine : article rattaché et/ou prix unitaire lu
+    safe_id(consultation)
+    b = await request.json()
+    with db() as cx:
+        l = cx.execute('SELECT l.*, d.consultation FROM devis_lignes l JOIN devis d ON d.id=l.devis_id WHERE l.id=?', (ligne_id,)).fetchone()
+    if not l or l['consultation'] != consultation:
+        raise HTTPException(404, 'Ligne introuvable')
+    maj = {}
+    if 'article_id' in b:
+        aid = b['article_id']
+        if aid not in (None, ''):
+            with db() as cx:
+                if not cx.execute('SELECT 1 FROM articles WHERE consultation=? AND id=?', (consultation, int(aid))).fetchone():
+                    raise HTTPException(400, 'Article inconnu')
+        maj['article_id'] = int(aid) if aid not in (None, '') else None
+        maj['rattachement'] = 'manuel'
+    if 'pu' in b:
+        pu = devis_fournisseurs.nombre(b['pu']) if b['pu'] not in (None, '') else None
+        if b['pu'] not in (None, '') and (pu is None or pu < 0):
+            raise HTTPException(400, 'Prix invalide')
+        maj['pu'] = pu
+    if not maj:
+        raise HTTPException(400, 'Rien à modifier')
+    with LOCK, db() as cx:
+        cx.execute(f'UPDATE devis_lignes SET {", ".join(k + "=?" for k in maj)} WHERE id=?', (*maj.values(), ligne_id))
+        # le prix retenu suit la correction (ou se détache si la ligne change d'article)
+        if 'article_id' in maj:
+            cx.execute('UPDATE articles SET prix_fournisseur=NULL, fournisseur=NULL, prix_ligne=NULL, updated=? WHERE prix_ligne=? AND id IS NOT ?',
+                       (timestamp(), ligne_id, maj['article_id']))
+        if 'pu' in maj:
+            cx.execute('UPDATE articles SET prix_fournisseur=?, updated=? WHERE prix_ligne=?', (maj['pu'], timestamp(), ligne_id))
+    return devis_liste(consultation)
+
+
+@app.delete('/api/devis/{consultation}/{devis_id}')
+def devis_supprimer(consultation: str, devis_id: int):
+    safe_id(consultation)
+    with LOCK, db() as cx:
+        d = cx.execute('SELECT * FROM devis WHERE consultation=? AND id=?', (consultation, devis_id)).fetchone()
+        if not d:
+            raise HTTPException(404, 'Devis introuvable')
+        ids = [r[0] for r in cx.execute('SELECT id FROM devis_lignes WHERE devis_id=?', (devis_id,))]
+        if ids:
+            q = ','.join('?' * len(ids))
+            cx.execute(f'UPDATE articles SET prix_fournisseur=NULL, fournisseur=NULL, prix_ligne=NULL, updated=? WHERE prix_ligne IN ({q})', (timestamp(), *ids))
+        cx.execute('DELETE FROM devis_lignes WHERE devis_id=?', (devis_id,))
+        cx.execute('DELETE FROM devis WHERE id=?', (devis_id,))
+    journaliser(consultation, 'devis_supprime', {'id': devis_id, 'fournisseur': d['fournisseur']})
+    return devis_liste(consultation)
+
+
+@app.post('/api/devis/{consultation}/retenir')
+async def devis_retenir(consultation: str, request: Request):
+    # Prix retenu par article : {choix: [{article_id, ligne_id|null}]} ou {moins_cher: true, lot, ecraser: false}
+    safe_id(consultation)
+    b = await request.json()
+    lignes = {l['id']: (l, d) for d in _devis(consultation) for l in d['lignes'] if l['article_id'] and l['pu'] is not None}
+    choix = []
+    if b.get('moins_cher'):
+        lot = str(b.get('lot') or '')
+        with db() as cx:
+            arts = {r['id']: dict(r) for r in cx.execute('SELECT id, prix_fournisseur, prix_ligne FROM articles WHERE consultation=? AND lot=?', (consultation, lot))}
+        meilleur = {}
+        for lid, (l, d) in lignes.items():
+            a = l['article_id']
+            if a in arts and (a not in meilleur or l['pu'] < lignes[meilleur[a]][0]['pu']):
+                meilleur[a] = lid
+        for a, lid in meilleur.items():
+            if b.get('ecraser') or (arts[a]['prix_fournisseur'] is None or arts[a]['prix_ligne'] is not None):
+                choix.append((a, lid))
+    else:
+        for c in b.get('choix') or []:
+            aid, lid = int(c.get('article_id')), c.get('ligne_id')
+            if lid not in (None, '') and (int(lid) not in lignes or lignes[int(lid)][0]['article_id'] != aid):
+                raise HTTPException(400, 'Ligne de devis non rattachée à cet article')
+            choix.append((aid, int(lid) if lid not in (None, '') else None))
+    t = timestamp()
+    with LOCK, db() as cx:
+        for aid, lid in choix:
+            if lid is None:
+                cx.execute('UPDATE articles SET prix_fournisseur=NULL, fournisseur=NULL, prix_ligne=NULL, updated=? WHERE consultation=? AND id=? AND prix_ligne IS NOT NULL',
+                           (t, consultation, aid))
+            else:
+                l, d = lignes[lid]
+                cx.execute('UPDATE articles SET prix_fournisseur=?, fournisseur=?, prix_ligne=?, updated=? WHERE consultation=? AND id=?',
+                           (l['pu'], d['fournisseur'], lid, t, consultation, aid))
+    journaliser(consultation, 'prix_retenus', {'articles': len(choix), 'mode': 'moins_cher' if b.get('moins_cher') else 'choix'})
+    return {**chiffrage_liste(consultation), 'retenus': len(choix)}
 
 
 @app.get('/api/dpgf/{consultation}')

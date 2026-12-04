@@ -386,3 +386,38 @@ def test_demande_de_prix_fournisseur(client, monkeypatch):
     client.delete(f'/api/chiffrage/AO12/articles/{ids[0]}')
     assert client.get('/api/demandes/AO12').json()['demandes'][0]['articles']==[]
     assert client.delete(f"/api/demandes/AO12/{d['id']}").json()['demandes']==[]
+
+
+def test_devis_fournisseurs_import_comparatif_et_prix_retenu(client):
+    arts=[a for a in client.get('/api/chiffrage/AO11').json()['articles'] if a['lot']=='6']
+    ids=[a['id'] for a in arts]
+    dem=lambda nom:client.post('/api/demandes/AO11',json={'fournisseur':nom,'lot':'6','articles':ids}).json()['demande']
+    d1,d2=dem('Rexel'),dem('Sonepar')
+    def rempli(did,prix):
+        wb=load_workbook(io.BytesIO(client.get(f'/api/demandes/AO11/{did}/tableau.xlsx').content));ws=wb.active
+        for r in ws.iter_rows():
+            if isinstance(r[0].value,int) and r[0].value in prix: r[5].value=prix[r[0].value]
+        mem=io.BytesIO();wb.save(mem);return mem.getvalue()
+    r=client.post('/api/devis/AO11',files={'file':('Rexel.xlsx',rempli(d1,{ids[0]:12.5,ids[1]:'3,20'}),'application/octet-stream')},data={'demande_id':str(d1)}).json()
+    dv=r['devis'][0]
+    assert dv['fournisseur']=='Rexel' and dv['rattachees']==3 and dv['avec_prix']==2
+    assert client.get('/api/demandes/AO11').json()['demandes'][1]['statut']=='repondue'
+    client.post('/api/devis/AO11',files={'file':('Sonepar.xlsx',rempli(d2,{ids[0]:11,ids[1]:4}),'application/octet-stream')},data={'demande_id':str(d2)})
+    # sans tableau de prix : refus explicite
+    assert client.post('/api/devis/AO11',files={'file':('note.txt',b'texte','text/plain')},data={'fournisseur':'X','lot':'6'}).status_code==415
+    assert client.post('/api/devis/AO11',files={'file':('casse.docx',b'pas un docx','application/octet-stream')},data={'fournisseur':'X','lot':'6'}).status_code==422
+    # moins cher : Sonepar pour l'article 0, Rexel pour l'article 1 ; prix saisi à la main conservé
+    client.patch(f'/api/chiffrage/AO11/articles/{ids[2]}',json={'prix_fournisseur':99})
+    r=client.post('/api/devis/AO11/retenir',json={'moins_cher':True,'lot':'6'}).json()
+    p={a['id']:(a['prix_fournisseur'],a['fournisseur']) for a in r['articles']}
+    assert p[ids[0]]==(11,'Sonepar') and p[ids[1]]==(3.2,'Rexel') and p[ids[2]][0]==99
+    # choix manuel, correction du prix lu, suppression d'un devis
+    dvs=client.get('/api/devis/AO11').json()['devis']
+    lr=next(l for l in dvs[0]['lignes'] if l['article_id']==ids[0])
+    r=client.post('/api/devis/AO11/retenir',json={'choix':[{'article_id':ids[0],'ligne_id':lr['id']}]}).json()
+    assert next(a for a in r['articles'] if a['id']==ids[0])['prix_fournisseur']==12.5
+    client.patch(f"/api/devis/AO11/lignes/{lr['id']}",json={'pu':'12'})
+    assert next(a for a in client.get('/api/chiffrage/AO11').json()['articles'] if a['id']==ids[0])['prix_fournisseur']==12
+    client.delete(f"/api/devis/AO11/{dvs[0]['id']}")
+    a=next(a for a in client.get('/api/chiffrage/AO11').json()['articles'] if a['id']==ids[0])
+    assert a['prix_fournisseur'] is None and a['prix_ligne'] is None

@@ -89,7 +89,7 @@ function pfEtats(id){
   fiche:fiche.decision?'fait':(Object.values(fiche).some(v=>typeof v==='string'&&v.trim()&&v!=='verifier'&&v!==id)?'encours':'afaire'),
   metres:(ctx.lines||[]).length&&(ctx.lines||[]).every(l=>l.price!=null&&l.qty!=null)?'fait':((ctx.lines||[]).length||(metresStore[id]||[]).length?'encours':'afaire'),
   demandes:(()=>{const d=typeof pfDem!=='undefined'&&pfDem.donnees[id];const l=(d&&d.demandes)||[];return l.some(x=>x.statut!=='brouillon')?'fait':l.length?'encours':'afaire'})(),
-  fournisseurs:(ctx.offers||[]).length?'fait':'afaire',
+  fournisseurs:(()=>{const c=typeof pfChif!=='undefined'&&pfChif.donnees[id];const arts=(c&&c.articles)||[];const d=typeof pfPrix!=='undefined'&&pfPrix.donnees[id];const n=((d&&d.devis)||[]).length;if(!arts.length)return n?'encours':'afaire';const p=arts.filter(a=>a.prix_fournisseur!=null).length;return p===arts.length?'fait':(p||n?'encours':'afaire')})(),
   dpgf:(sieDpgfA[id]&&sieDpgfA[id].vue&&sieDpgfA[id].vue.controles.pret)?'fait':(dpgf.some(d=>d.saisies)?'encours':'afaire'),
   memoire:memos.some(m=>m.status==='Validé par SIE')?'fait':(rediges?'encours':'afaire'),
   final:ctl&&ctl.verdict==='pret'?'fait':(nb(['reponse','memoire','autre'])?'encours':'afaire'),
