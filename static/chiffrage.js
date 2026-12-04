@@ -143,6 +143,10 @@ async function pfParamChifEnr(k,brut){
 const PF_COLS_PLUS=[['id','ID (classeur exporté)',/^id$/i],['heures','Heures / u',/heure/i],['prix_fournisseur','Prix fournisseur',/prix\s*fourn|^pf\b|prix d.achat|achat/i],['coef','Coefficient',/^coef/i]];
 function pfChifColsAuto(p){
  if(p.autoChif)return;p.autoChif=true;
+ // feuille la plus probable : celle dont une ligne porte le plus d'en-têtes reconnus (désignation, unité, quantité…), à défaut la plus longue
+ if(!p.feuilleChoisie&&p.sheets.length>1&&typeof PF_COLS!=='undefined'){p.feuilleChoisie=true;
+  const note=sh=>Math.max(0,...(sh.rows||[]).slice(0,30).map(r=>PF_COLS.filter(([,,re])=>r.some(c=>re.test(String(c??'').trim()))).length))*100000+(sh.rows||[]).length;
+  let best=0;p.sheets.forEach((sh,i)=>{if(note(sh)>note(p.sheets[best]))best=i});p.active=best}
  if(typeof pfMetresAuto==='function')pfMetresAuto(p);
  const h=(p.sheets[p.active].rows||[])[p.headers]||[],t=x=>String(x??'').trim();
  for(const [k,,re] of PF_COLS_PLUS){const j=h.findIndex(c=>re.test(t(c)));p.columns[k]=j}
@@ -176,7 +180,7 @@ function pfChifImportCarte(id){
   <div class="table-wrap pf-scroll"><table class="pf-table"><thead><tr><th>Ligne du métré</th><th class="right">Qté</th><th>Article du lot</th><th class="right">Proximité</th></tr></thead><tbody>${m.rapprochement.slice(0,300).map(x=>`<tr class="${x.article_id?'':'pf-ko'}"><td>${esc(x.ligne.designation)}</td><td class="right">${pfNb(x.ligne.quantite)}</td><td>${x.article_id?esc(x.designation_article):'<span class="badge amber">aucun</span>'}</td><td class="right muted">${x.article_id?Math.round(x.score*100)+' %':''}</td></tr>`).join('')}</tbody></table></div>
   <div class="pf-edit-actions" style="margin-top:10px"><label class="pf-check"><input type="checkbox" ${pfChif.ajouterManquants?'checked':''} onchange="pfChif.ajouterManquants=this.checked"> Ajouter les lignes sans correspondance comme nouveaux articles</label><button class="btn primary" ${pfChif.occupe?'disabled':''} onclick="pfChifVerifierMetre(true)">✓ Appliquer le métré</button></div>`:'';
  return `<div class="pf-import-metre"><div class="pf-ia-tete"><b>${esc(p.fileName)}</b><button class="btn sm ghost" onclick="metresPending=null;pfChif.metre=null;render()">Annuler</button></div>
-  <div class="pf-grid4">${p.sheets.length>1?`<label class="pf-f"><span>Feuille</span><select class="field" onchange="metresSetSheet(this.value);metresPending.autoChif=false;pfChif.metre=null;render()">${p.sheets.map((s,i)=>`<option value="${i}" ${p.active===i?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label>`:''}
+  <div class="pf-grid4">${p.sheets.length>1?`<label class="pf-f"><span>Feuille</span><select class="field" onchange="metresSetSheet(this.value);metresPending.autoChif=false;metresPending.feuilleChoisie=true;pfChif.metre=null;render()">${p.sheets.map((s,i)=>`<option value="${i}" ${p.active===i?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label>`:''}
   <label class="pf-f"><span>Ligne d’en-tête</span><select class="field" onchange="metresPending.headers=Number(this.value);pfChif.metre=null;render()">${rows.slice(0,25).map((r,i)=>`<option value="${i}" ${p.headers===i?'selected':''}>Ligne ${i+1} — ${esc(r.filter(Boolean).slice(0,3).join(' · ').slice(0,36))}</option>`).join('')}</select></label>
   ${cols.map(([k,l])=>`<label class="pf-f"><span>${l}</span><select class="field" onchange="metresPending.columns['${k}']=Number(this.value);pfChif.metre=null;render()">${opt(k)}</select></label>`).join('')}</div>
   <div class="pf-edit-actions" style="margin:8px 0"><span class="muted">${pfChifLignesMetre().length} ligne(s) lue(s)</span><button class="btn ${m?'':'primary'}" ${pfChif.occupe?'disabled':''} onclick="pfChifVerifierMetre(false)">${pfChif.occupe==='metre'?'<span class="pf-spin"></span> Rapprochement…':'⇄ Rapprocher des articles du lot'}</button></div>${res}</div>`;

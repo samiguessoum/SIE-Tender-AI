@@ -84,6 +84,8 @@ def est_article(ligne: dict) -> bool:
 def articles_depuis_dpgf(structure: dict, lot: str | None, doc_id: str, relpath: str) -> list[dict]:
     """Articles d'un lot à partir de la structure lue par dpgf_acheteur.lire()."""
     out, titre = [], ''
+    titres = {str(l.get('numero') or '').strip(): str(l.get('designation') or '').strip()
+              for l in structure.get('lignes') or [] if l.get('type') == 'titre' and l.get('numero')}
     for i, l in enumerate(structure.get('lignes') or []):
         if l.get('type') == 'titre':
             titre = str(l.get('designation') or '').strip()
@@ -96,7 +98,9 @@ def articles_depuis_dpgf(structure: dict, lot: str | None, doc_id: str, relpath:
             continue
         q = _nombre(l.get('qte'))
         out.append({
-            'lot': lot or '', 'ordre': len(out) + 1, 'section': str(l.get('section') or titre or '')[:200],
+            'lot': lot or '', 'ordre': len(out) + 1,
+            'section': ((f"{l['section']} — {titres[l['section']]}" if titres.get(str(l.get('section') or '')) else str(l.get('section') or ''))
+                        or titre or '')[:200],
             'numero': str(l.get('numero') or '')[:40], 'designation': re.sub(r'^[\s•·▪■\-–*]+', '', str(l['designation'])).strip()[:600],
             'unite': str(l.get('unite') or '').strip()[:20], 'qte_dce': q,
             'famille': famille(l['designation'], titre), 'origine': 'dpgf', 'source_doc': doc_id, 'source_row': l.get('row'),

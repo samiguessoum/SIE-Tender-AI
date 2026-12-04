@@ -58,3 +58,9 @@ def test_rapprochement_d_un_metre():
               {'reference': '', 'designation': 'Chemin de câbles 200 mm', 'quantite': 40}]
     r = C.rapprocher_metre(arts, lignes)
     assert [x['article_id'] for x in r] == [1, 2, 3, None]
+
+
+def test_section_numerotee_avec_son_titre():
+    s = {'lignes': [{'type': 'titre', 'numero': '5.2.1', 'designation': 'TGBT'},
+                    {'type': 'poste', 'designation': 'Sous comptage dédié', 'unite': 'ENS', 'qte': 1, 'section': '5.2.1', 'row': 3}]}
+    assert C.articles_depuis_dpgf(s, '3', 'd', 'x')[0]['section'] == '5.2.1 — TGBT'
