@@ -614,12 +614,14 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
                             r"(?:est (?:propri[ée]taire|le pouvoir adjudicateur|l'acheteur|(?:le |la )?ma[iî]tre d)|ma[iî]tre d'ouvrage)",
                             ['RC', 'CCAP', 'CCTC', 'CCTP', 'NOTICE', 'AUTRE'], flags=0, groupe=None)
         if r:
-            r = (f"{re.sub(r'\s+', ' ', r[4].group(1)).strip()} ({r[4].group(2)})",) + tuple(r[1:4])
+            nom = re.sub(r'\s+', ' ', r[4].group(1)).strip()
+            r = (f"{nom} ({r[4].group(2)})",) + tuple(r[1:4])
     if not r:
         # Cartouche des plans : « Maîtrise d'ouvrage  CAVP (Caisse d'Assurance Vieillesse des Pharmaciens) »
         r = corpus.chercher(r"Ma[iî]trise d'ouvrage\s*\n\s*([A-Z]{2,10})\s*\(([^)]{5,90})\)", ['RC', 'CCAP', 'CCTP', 'NOTICE', 'AUTRE', 'PLAN'], groupe=None)
         if r:
-            r = (f"{re.sub(r'\s+', ' ', r[4].group(2)).strip()} ({r[4].group(1)})",) + tuple(r[1:4])
+            nom = re.sub(r'\s+', ' ', r[4].group(2)).strip()
+            r = (f"{nom} ({r[4].group(1)})",) + tuple(r[1:4])
     if not r:
         r = corpus.chercher(r"((?:Minist[èe]re|Commune|Ville|Mairie|D[ée]partement(?= d[eu]s? | de l)|Conseil (?:d[ée]partemental|r[ée]gional)|R[ée]gion|"
                             r"Universit[ée]|Centre hospitalier|CHU|Communaut[ée] (?:de communes|d'agglom[ée]ration)|M[ée]tropole|"
@@ -1301,7 +1303,7 @@ def clauses_contrat(corpus, lots_retenus: list | None = None) -> list:
                 if ph in vues or ph[:90] in vues or len(sortie) >= 16:
                     continue
                 vues.update({ph, ph[:90]})
-                sortie.append({'cle': 'autre_penalite', 'theme': 'Autre pénalité', 'valeur': re.sub(r'\s+(?:et|sauf|ou)$', '', f"{re.sub(r'\s+', ' ', m.group(1))} €{(m.group(2) or '').rstrip()}"),
+                sortie.append({'cle': 'autre_penalite', 'theme': 'Autre pénalité', 'valeur': re.sub(r'\s+(?:et|sauf|ou)$', '', re.sub(r'\s+', ' ', m.group(1)) + ' €' + (m.group(2) or '').rstrip()),
                                'extrait': ph, 'source': d['relpath'], 'page': i})
     return sortie
 
