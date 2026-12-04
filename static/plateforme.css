@@ -250,3 +250,10 @@ tr.pf-incomplet .pf-des div{color:#3d4a60}
 .pf-dem-pj{margin:10px 0;font-size:13px}.pf-dem-pj summary{cursor:pointer;color:#1f4e8c}.pf-dem-pj ul{max-height:220px;overflow:auto;margin:8px 0;padding-left:18px}
 .pf-dem-envoi{gap:8px;justify-content:flex-start;margin-top:10px}
 .pf-dem-ouverte{border-color:#1f4e8c;box-shadow:0 0 0 2px #1f4e8c22}
+.pf-dem-etape{font-weight:700;color:#1f4e8c;margin:4px 0 10px;font-size:13.5px}
+.pf-card .pf-dem-etape:first-child{padding:14px 16px 0}
+.pf-dem-liste{max-height:520px;overflow:auto}
+.pf-dem-grp td{background:#f4f7fb;border-top:1px solid #dce4ed}.pf-dem-grp.on td{background:#eaf1fb}
+.pf-dem-pli{border:0;background:none;padding:0;cursor:pointer;color:inherit;font:inherit}
+.pf-dem-nsel{color:#1f4e8c}
+.pf-dem-art td:nth-child(3){padding-left:22px}

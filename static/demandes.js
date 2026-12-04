@@ -8,7 +8,8 @@ function pfDemCharger(id,force){
  return sieJson('/api/demandes/'+encodeURIComponent(id)).then(r=>{pfDem.donnees[id]=r;if(state.view==='demandes')render()}).catch(e=>{pfDem.donnees[id]={erreur:e.message};render()});
 }
 const pfDemSel=id=>pfDem.sel[id]||(pfDem.sel[id]=new Set());
-function pfDemCocher(aid,on){const s=pfDemSel(sieCurrentId());on?s.add(aid):s.delete(aid);pfDemMajCompte()}
+function pfDemCocher(aid,on){const s=pfDemSel(sieCurrentId());on?s.add(aid):s.delete(aid);render()}
+function pfDemPlier(nom){const o=pfDem.ouverts||(pfDem.ouverts=new Set());o.has(nom)?o.delete(nom):o.add(nom);render()}
 function pfDemCocherListe(ids,on){const s=pfDemSel(sieCurrentId());ids.forEach(i=>on?s.add(i):s.delete(i));render()}
 function pfDemMajCompte(){const el=document.getElementById('pf-dem-n');if(el)el.textContent=pfDemSel(sieCurrentId()).size;
  const b=document.getElementById('pf-dem-go');if(b)b.disabled=!pfDemSel(sieCurrentId()).size}
@@ -103,8 +104,6 @@ function pfDemandesV2(){
  const familles=[...new Set(arts.map(a=>a.famille))].sort((a,b)=>a.localeCompare(b,'fr'));
  const vis=arts.filter(a=>(!mots.length||mots.every(m=>pfDemNorm(a.designation+' '+a.section+' '+a.numero).includes(m)))&&(!F.famille||a.famille===F.famille)
   &&(!F.statut||(F.statut==='non'?!(parArt[a.id]||[]).length:(parArt[a.id]||[]).length)));
- const chips=`<div class="pf-dem-fams">${familles.map(f=>{const ids=arts.filter(a=>a.famille===f).map(a=>a.id),n=ids.filter(i=>sel.has(i)).length,dem=ids.filter(i=>(parArt[i]||[]).some(d=>d.statut!=='brouillon')).length;
-   return `<button class="pf-dem-fam ${n===ids.length?'on':n?'part':''}" title="Cocher / décocher toute la famille" onclick="pfDemCocherListe(${JSON.stringify(ids)},${n<ids.length})"><b>${esc(f)}</b> <span>${ids.length} art.${dem?` · ${dem} envoyé(s)`:''}</span></button>`}).join('')}</div>`;
  const selFam=[...new Set(arts.filter(a=>sel.has(a.id)).map(a=>a.famille))];
  const fs=pfDemFournisseurs(selFam),Fm=pfDem.form,four=(sieSettings.suppliers||[]).find(s=>s.id===Fm.fournisseur),contacts=pfDemContacts(four);
  const formulaire=`<div class="pf-dem-form"><div class="pf-grid4">
@@ -119,14 +118,21 @@ function pfDemandesV2(){
  const barre=`<div class="pf-filtres"><input class="field" data-k="dem-q" placeholder="Rechercher un article…" value="${pfAttr(F.q)}" oninput="pfDem.filtre.q=this.value;render()">
   <select class="field" onchange="pfDem.filtre.famille=this.value;render()"><option value="">Toutes les familles</option>${familles.map(x=>`<option ${F.famille===x?'selected':''}>${esc(x)}</option>`).join('')}</select>
   <select class="field" onchange="pfDem.filtre.statut=this.value;render()">${[['','Tous les articles'],['non','Jamais demandés'],['oui','Déjà demandés']].map(([k,l])=>`<option value="${k}" ${F.statut===k?'selected':''}>${l}</option>`).join('')}</select>
-  <span class="muted">${vis.length} / ${arts.length}</span><button class="btn sm" onclick="pfDemCocherListe(${JSON.stringify(vis.map(a=>a.id))},true)">Cocher l’affichage</button><button class="btn sm ghost" onclick="pfDemCocherListe(${JSON.stringify(arts.map(a=>a.id))},false)">Tout décocher</button></div>`;
- let section=null;
- const lignes=vis.map(a=>{let h='';if(a.section!==section){section=a.section;h+=`<tr class="pf-sec"><td colspan="6">${esc(section||'Sans section')}</td></tr>`}
-  const dem=parArt[a.id]||[];
-  return h+`<tr><td><input type="checkbox" ${sel.has(a.id)?'checked':''} onchange="pfDemCocher(${a.id},this.checked)"></td><td class="muted nowrap">${esc(a.numero||'')}</td>
-   <td class="pf-des"><div>${esc(a.designation)}</div><span class="pf-fam">${esc(a.famille)}</span></td><td class="right nowrap">${(a.calcul||{}).quantite==null?'<span class="muted">—</span>':pfNb(a.calcul.quantite)} ${esc(a.unite||'')}</td>
-   <td>${dem.map(d=>`<span class="badge ${PF_STATUT_DEM[d.statut][1]}" title="${PF_STATUT_DEM[d.statut][0]}">${esc(d.fournisseur)}</span>`).join(' ')}</td>
-   <td class="right">${a.prix_fournisseur!=null?`<span class="muted" title="Prix fournisseur déjà saisi">${pfEur(a.prix_fournisseur)}</span>`:''}</td></tr>`}).join('');
+  <span class="muted">${vis.length} / ${arts.length}</span><button class="btn sm ghost" onclick="pfDem.ouverts=new Set(pfDem.noms||[]);render()">Tout déplier</button><button class="btn sm ghost" onclick="pfDem.ouverts=new Set();render()">Tout replier</button><button class="btn sm ghost" onclick="pfDemCocherListe(${JSON.stringify(arts.map(a=>a.id))},false)">Tout décocher</button></div>`;
+ // liste groupée : une case par famille (ou section du DCE) qui coche tout le groupe, dépliable pour cocher article par article
+ const G=pfDem.grouper||'famille',cle=a=>G==='famille'?a.famille:(a.section||'Sans section');
+ const groupes=[];for(const a of vis){let g=groupes.find(x=>x.nom===cle(a));if(!g)groupes.push(g={nom:cle(a),arts:[]});g.arts.push(a)}
+ if(G==='famille')groupes.sort((a,b)=>a.nom.localeCompare(b.nom,'fr'));
+ pfDem.noms=groupes.map(g=>g.nom);
+ const filtre=!!(mots.length||F.famille||F.statut),ouv=pfDem.ouverts||(pfDem.ouverts=new Set());
+ const ligneArt=a=>{const dem=parArt[a.id]||[];
+  return `<tr class="pf-dem-art"><td><input type="checkbox" ${sel.has(a.id)?'checked':''} onchange="pfDemCocher(${a.id},this.checked)"></td><td class="muted nowrap">${esc(a.numero||'')}</td>
+   <td class="pf-des"><div>${esc(a.designation)}</div><span class="pf-fam">${esc(G==='famille'?(a.section||''):a.famille)}</span></td><td class="right nowrap">${(a.calcul||{}).quantite==null?'<span class="muted">—</span>':pfNb(a.calcul.quantite)} ${esc(a.unite||'')}</td>
+   <td>${dem.map(d=>`<span class="badge ${PF_STATUT_DEM[d.statut][1]}" title="${PF_STATUT_DEM[d.statut][0]}">${esc(d.fournisseur)}</span>`).join(' ')}</td></tr>`};
+ const lignes=groupes.map(g=>{const ids=g.arts.map(a=>a.id),n=ids.filter(i=>sel.has(i)).length,env=ids.filter(i=>(parArt[i]||[]).some(d=>d.statut!=='brouillon')).length,ouvert=filtre||ouv.has(g.nom);
+  return `<tr class="pf-dem-grp ${n?'on':''}"><td><input type="checkbox" class="pf-check-lg" ${n===ids.length?'checked':''} data-ind="${n&&n<ids.length?1:0}" title="Cocher / décocher tout le groupe" onchange="pfDemCocherListe(${JSON.stringify(ids)},this.checked)"></td>
+   <td colspan="4"><button class="pf-dem-pli" onclick="pfDemPlier(${pfJs(g.nom)})">${ouvert?'▾':'▸'} <b>${esc(g.nom)}</b></button> <span class="muted">${ids.length} article(s)${n?` · <b class="pf-dem-nsel">${n} coché(s)</b>`:''}${env?` · ${env} déjà envoyé(s)`:''}</span></td></tr>`+(ouvert?g.arts.map(ligneArt).join(''):'')}).join('');
+ setTimeout(()=>document.querySelectorAll('#app input[data-ind="1"]').forEach(x=>x.indeterminate=true));
  const liste=demandes.length?`<div class="table-wrap"><table class="pf-table"><thead><tr><th>Fournisseur</th><th>Lot</th><th class="right">Articles</th><th>Retour avant</th><th>État</th><th></th></tr></thead><tbody>${demandes.map(d=>`<tr class="${pfDem.ouverte===d.id?'pf-sel':''}">
    <td><b class="linklike" onclick="pfDem.ouverte=${d.id};render();setTimeout(()=>document.getElementById('pf-dem-editeur')?.scrollIntoView({behavior:'smooth'}),60)">${esc(d.fournisseur)}</b><div class="small">${esc(d.email||'adresse à saisir')}</div></td>
    <td>${esc(d.lot||'—')}</td><td class="right">${d.articles.length}</td><td class="nowrap">${d.echeance?new Date(d.echeance).toLocaleDateString('fr-FR'):'—'}</td>
@@ -136,7 +142,10 @@ function pfDemandesV2(){
  return tete+onglets
   +`<div class="pf-dem-kpis"><div class="pf-chif-kpi"><span>Articles du lot</span><b>${arts.length}</b></div><div class="pf-chif-kpi"><span>Articles envoyés à au moins un fournisseur</span><b>${couverts} / ${arts.length}</b></div><div class="pf-chif-kpi"><span>Demandes du lot</span><b>${demLot.length}</b></div><div class="pf-chif-kpi"><span>Devis reçus</span><b>${demLot.filter(d=>d.statut==='repondue').length}</b></div></div>`
   +(ouverte?pfDemEditeur(id,ouverte,c.articles,smtp):'')
-  +pfCarte('Nouvelle demande de prix','Cochez une famille entière ou des articles un par un, puis choisissez le fournisseur.','',`<div class="card-body">${chips}${formulaire}</div>${barre}<div class="table-wrap pf-chif"><table class="pf-table"><thead><tr><th></th><th>N°</th><th>Désignation</th><th class="right">Qté</th><th>Déjà demandé à</th><th></th></tr></thead><tbody>${lignes||'<tr><td colspan="6" class="muted">Aucun article ne correspond au filtre.</td></tr>'}</tbody></table></div>`)
+  +pfCarte('Nouvelle demande de prix','Cochez une famille entière, ou dépliez-la (▸) pour choisir article par article. Puis choisissez le fournisseur.',
+   `<div class="pf-seg">${[['famille','Par famille'],['section','Par section du DCE']].map(([k,l])=>`<button class="${G===k?'on':''}" onclick="pfDem.grouper='${k}';pfDem.ouverts=new Set();render()">${l}</button>`).join('')}</div>`,
+   `<div class="pf-dem-etape">① Articles à faire chiffrer</div>${barre}<div class="table-wrap pf-chif pf-dem-liste"><table class="pf-table"><thead><tr><th></th><th>N°</th><th>Désignation</th><th class="right">Qté</th><th>Déjà demandé à</th></tr></thead><tbody>${lignes||'<tr><td colspan="5" class="muted">Aucun article ne correspond au filtre.</td></tr>'}</tbody></table></div>
+   <div class="card-body"><div class="pf-dem-etape">② Fournisseur et envoi</div>${formulaire}</div>`)
   +pfCarte(`Demandes de la consultation (${demandes.length})`,'Le suivi de chaque demande : brouillon, envoyée, devis reçu ou sans réponse.','',liste);
 }
 PF_VUES.demandes=pfDemandesV2;
