@@ -1386,6 +1386,8 @@ async def parametres_import(file: UploadFile = File(...)):
 TABLES_CONSULTATION = ('documents', 'analyses', 'alertes', 'dpgf_saisies', 'controle_derogations', 'champs_valides',
                        'ia_analyses', 'articles', 'chiffrage_dossiers', 'demandes_prix', 'devis', 'plannings',
                        'planning_taches', 'memoires', 'memoire_sections', 'pieces_corrections', 'ia_redactions')
+# Espace réservé de la bibliothèque des mémoires de SIE (fichiers sans consultation propre) : jamais une donnée orpheline
+ESPACES_RESERVES = {'ARCHIVES-SIE'}
 TABLES_LOT = {'articles': 'articles chiffrés', 'demandes_prix': 'demandes de prix', 'devis': 'devis',
               'plannings': 'planning', 'memoires': 'mémoire technique'}
 
@@ -1433,7 +1435,7 @@ def consultation_supprimer(consultation: str, confirmation: str = ''):
 
 
 def _integrite(cx):
-    ids = {r['id'] for r in cx.execute('SELECT id FROM consultations').fetchall()}
+    ids = {r['id'] for r in cx.execute('SELECT id FROM consultations').fetchall()} | ESPACES_RESERVES
     groupes = []
     # 1. Données de travail d'une consultation qui n'existe plus (ou jamais créée dans la liste)
     absentes = {}

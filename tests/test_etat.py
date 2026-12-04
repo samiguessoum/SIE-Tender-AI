@@ -298,7 +298,10 @@ def test_controle_d_integrite_et_corrections(serveur):
                          "VALUES('MX','L3','DISPARU','Azertop','2026','2026')").lastrowid
         cx.execute("INSERT INTO documents(id,consultation,category,relpath,filename,storepath,size,sha256,created) "
                    "VALUES('zmanque','MX','dce','RC.pdf','RC.pdf','MX/zmanque',1,'s','2026')")
+        cx.execute("INSERT INTO documents(id,consultation,category,relpath,filename,storepath,size,sha256,created) "
+                   "VALUES('zarch','ARCHIVES-SIE','memoire','M.pdf','M.pdf','ARCHIVES-SIE/zarch',1,'s','2026')")
     groupes = {g['code']: g for g in serveur.integrite()['groupes']}
+    assert 'ARCHIVES-SIE' not in [e['cle'] for e in groupes['consultation_absente']['elements']]   # bibliothèque des mémoires
     assert 'ZORPH' in [e['cle'] for e in groupes['consultation_absente']['elements']]
     assert any(e['cle'] == 'MX|articles|7' for e in groupes['lot_inconnu']['elements'])
     assert f'demande|{did}' in [e['cle'] for e in groupes['fournisseur_introuvable']['elements']]
@@ -315,6 +318,7 @@ def test_controle_d_integrite_et_corrections(serveur):
         assert cx.execute('SELECT fournisseur FROM demandes_prix WHERE id=?', (did,)).fetchone()['fournisseur'] == 'Azertop'
         cx.execute("DELETE FROM articles WHERE consultation='MX'")
         cx.execute('DELETE FROM demandes_prix WHERE id=?', (did,))
+        cx.execute("DELETE FROM documents WHERE id='zarch'")
 
 
 def test_chemins_de_fichiers_relatifs(serveur):
