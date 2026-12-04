@@ -574,7 +574,8 @@ sieDpgfCharger=async function(docId){
  try{
   if(!st.fichiers)st.fichiers=(await sieJson('/api/dpgf/'+encodeURIComponent(id))).fichiers;
   const retenus=((state.fiches[id]||{}).lots||[]).filter(l=>l.retenu).map(l=>String(l.numero).replace(/^Lot\s*/i,'').replace(/^Macro-lot\s*/i,'ML'));
-  const cible=docId||st.docId||(st.fichiers.find(f=>retenus.includes(String(f.lot)))||st.fichiers[0]||{}).id;
+  const dce=st.fichiers.filter(f=>f.category==='dce');      // la DPGF vierge de l'acheteur, pas un fichier de réponse
+  const cible=docId||st.docId||(dce.find(f=>retenus.includes(String(f.lot)))||dce[0]||st.fichiers[0]||{}).id;
   if(cible){st.docId=cible;st.vue=await sieJson('/api/dpgf/'+encodeURIComponent(id)+'/'+cible);st.propositions=null}
  }catch(e){st.erreur=e.message}
  st.chargement=false;if(state.view==='dpgf'&&sieCurrentId()===id)render();

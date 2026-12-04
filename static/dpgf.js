@@ -10,6 +10,7 @@ function pfDpgfV2(){
  const st=sieDA(),c0=pfChif.donnees[id];
  const tete=pfTete('DPGF de l’acheteur','Seul fichier de prix remis avec l’offre. Chaque poste reprend la quantité et le PU de vente du chiffrage ; SIE peut forcer un prix ou une quantité ligne par ligne (négociation). L’outil remplit une copie du classeur de l’acheteur, formules et totaux compris.',
   `<button class="btn" onclick="go('metres')">← Chiffrage & métrés</button>`);
+ if(!c0)return tete+pfCarte('Chargement…','','','<div class="card-body"><p class="muted">Lecture du chiffrage…</p></div>');
  if(!st.fichiers&&!st.chargement){
   // DPGF du lot affiché au chiffrage : celle d'où viennent ses articles
   const lot=pfChif.lot[id]??'',arts=((c0&&c0.articles)||[]).filter(a=>(a.lot||'')===lot&&a.source_doc);
