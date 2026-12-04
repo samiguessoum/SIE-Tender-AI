@@ -1,0 +1,12 @@
+.git
+data
+DCE_TEST
+exemples
+docs
+__pycache__
+*.pyc
+.pytest_cache
+.env
+*.bundle
+*.command
+*.bat

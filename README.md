@@ -123,3 +123,13 @@ OPENAI_BASE_URL=https://eu.api.openai.com/v1
 ```
 
 puis relancer `LANCER_MAC.command`. Sans clé, l'outil fonctionne normalement, sans la rédaction IA.
+
+## Installation sur un serveur (PostgreSQL + Docker)
+
+Le poste local fonctionne avec SQLite (`LANCER_MAC.command`). Sur un serveur, l'application tourne avec Docker et
+PostgreSQL : voir [`deploiement/GUIDE_DEPLOIEMENT.md`](deploiement/GUIDE_DEPLOIEMENT.md). Le même code sert aux deux :
+la base est choisie par la variable `SIE_DATABASE_URL` (voir `bdd.py`).
+
+- Démarrer : `cp .env.exemple .env` (à remplir), puis `docker compose up -d --build`
+- Tester sur PostgreSQL : `docker compose --profile tests run --rm tests`
+- Reprendre une base SQLite : `outils/migrer_vers_postgres.py`

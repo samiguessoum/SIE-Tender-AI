@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import tempfile
 import threading
 import uuid
@@ -37,6 +38,7 @@ import devis_fournisseurs
 import planning
 import memoire
 import chiffrage
+import bdd
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get('SIE_DATA_DIR', ROOT / 'data')).resolve()
@@ -49,22 +51,9 @@ LOCK = threading.RLock()
 app = FastAPI(title='SIE Tender Intelligence (prototype local)', version='1.0')
 
 
-class _Connexion(sqlite3.Connection):
-    """« with db() as cx » valide la transaction PUIS ferme la connexion (sinon chaque import garde des
-    descripteurs ouverts et un gros DCE épuise la limite du système : « Too many open files »)."""
-    def __exit__(self, *exc):
-        try:
-            return super().__exit__(*exc)
-        finally:
-            self.close()
-
-
 def db():
-    cx = sqlite3.connect(DB, check_same_thread=False, factory=_Connexion)
-    cx.row_factory = sqlite3.Row
-    cx.execute('PRAGMA journal_mode=WAL')
-    cx.execute('PRAGMA busy_timeout=4000')
-    return cx
+    # SQLite (poste local, tests) ou PostgreSQL (serveur) selon SIE_DATABASE_URL : voir bdd.py
+    return bdd.connexion(DB)
 
 
 def _relever_limite_fichiers():
@@ -163,7 +152,7 @@ def setup():
         cx.execute('CREATE TABLE IF NOT EXISTS memoire_blocs (id INTEGER PRIMARY KEY AUTOINCREMENT, cle TEXT NOT NULL DEFAULT \'\', titre TEXT NOT NULL, '
                    'contenu TEXT NOT NULL DEFAULT \'\', updated TEXT NOT NULL)')
         # prix retenu : ligne de devis d'où vient le prix fournisseur de l'article (vide = saisi à la main)
-        if 'prix_ligne' not in {r[1] for r in cx.execute('PRAGMA table_info(articles)')}:
+        if 'prix_ligne' not in cx.colonnes('articles'):
             cx.execute('ALTER TABLE articles ADD COLUMN prix_ligne INTEGER')
         # Corrections manuelles du classement des pièces du DCE (type et/ou lot), réappliquées à chaque analyse
         cx.execute('CREATE TABLE IF NOT EXISTS pieces_corrections (consultation TEXT NOT NULL, relpath TEXT NOT NULL, type TEXT, lot TEXT, '
@@ -186,7 +175,7 @@ def journaliser(consultation, action: str, detail=''):
         with LOCK, db() as cx:
             cx.execute('INSERT INTO journal(ts,consultation,action,detail) VALUES (?,?,?,?)',
                        (timestamp(), consultation, action, detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False)))
-    except sqlite3.Error:
+    except bdd.ERREURS:
         pass
 
 
@@ -259,7 +248,7 @@ def root():
 
 @app.get('/api/health')
 def health():
-    return {'status':'ok','mode':'local','version':'1.0','storage':str(DATA)}
+    return {'status':'ok','mode':'serveur' if bdd.POSTGRES else 'local','version':'1.0','storage':str(DATA),'base':bdd.MOTEUR}
 
 
 @app.get('/api/state')
@@ -1069,16 +1058,23 @@ async def parametres_import(file: UploadFile = File(...)):
 @app.get('/api/sauvegarde.zip')
 def sauvegarde():
     # Copie cohérente de la base (sqlite backup) ; les fichiers importés (DCE, devis…) restent dans le dossier de données.
-    tmp = TEMP / (uuid.uuid4().hex + '.db')
-    with db() as cx:
-        dest = sqlite3.connect(tmp)
-        cx.backup(dest)
-        dest.close()
+    if bdd.POSTGRES:
+        # PostgreSQL : export au format pg_dump (restauration : pg_restore --clean -d <base> sie.dump)
+        tmp, nom, aide = TEMP / (uuid.uuid4().hex + '.dump'), 'sie.dump', 'pg_restore --clean --if-exists -d <base> sie.dump'
+        r = subprocess.run(['pg_dump', '-Fc', '-f', str(tmp), bdd.URL], capture_output=True, text=True, timeout=600)
+        if r.returncode:
+            raise HTTPException(500, 'pg_dump a échoué : ' + r.stderr[-300:])
+    else:
+        tmp, nom, aide = TEMP / (uuid.uuid4().hex + '.db'), 'sie.db', 'remplacer sie.db dans le dossier de données'
+        with db() as cx:
+            dest = sqlite3.connect(tmp)
+            cx.backup(dest)
+            dest.close()
     archive = TEMP / (uuid.uuid4().hex + '.zip')
     with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED) as z:
-        z.write(tmp, 'sie.db')
-        z.writestr('LISEZ-MOI.txt', 'Sauvegarde de la base SIE Tender Intelligence (' + timestamp() + ' UTC).\n'
-                   'Pour restaurer : arrêter le serveur, remplacer sie.db dans le dossier de données, relancer.\n'
+        z.write(tmp, nom)
+        z.writestr('LISEZ-MOI.txt', 'Sauvegarde de la base SIE Tender Intelligence (' + timestamp() + ' UTC, ' + bdd.MOTEUR + ').\n'
+                   'Pour restaurer : arrêter l\'application, ' + aide + ', relancer.\n'
                    'Les fichiers importés (DCE, devis, pièces) sont dans le dossier files/ du dossier de données : à sauvegarder aussi.')
     tmp.unlink(missing_ok=True)
     return FileResponse(archive, filename=f'SIE_sauvegarde_{datetime.now().date().isoformat()}.zip', media_type='application/zip',
@@ -1465,7 +1461,7 @@ def _demande(consultation, demande_id):
 
 def _articles_demande(consultation, d):
     with db() as cx:
-        q = ','.join('?' * len(d['articles'])) or "''"
+        q = ','.join('?' * len(d['articles'])) or 'NULL'
         return [dict(r) for r in cx.execute(f'SELECT id, section, numero, designation, unite, qte_dce, qte_sie FROM articles '
                                             f'WHERE consultation=? AND id IN ({q}) ORDER BY lot, ordre, id', (consultation, *d['articles'])).fetchall()]
 
@@ -1495,7 +1491,7 @@ async def demandes_creer(consultation: str, request: Request):
     ids = sorted({int(x) for x in (b.get('articles') or []) if str(x).isdigit()})
     lot = re.sub(r'[^0-9A-Za-z.]', '', str(b.get('lot') or ''))[:12]
     with db() as cx:
-        q = ','.join('?' * len(ids)) or "''"
+        q = ','.join('?' * len(ids)) or 'NULL'
         ok = [r[0] for r in cx.execute(f'SELECT id FROM articles WHERE consultation=? AND id IN ({q})', (consultation, *ids)).fetchall()]
     if not ok:
         raise HTTPException(400, 'Cochez au moins un article')
@@ -1546,7 +1542,7 @@ async def demandes_modifier(consultation: str, demande_id: int, request: Request
             cx.execute(f'UPDATE demandes_prix SET {", ".join(k + "=?" for k in maj)}, updated=? WHERE id=?', (*maj.values(), timestamp(), demande_id))
         if 'articles' in b:
             ids = {int(x) for x in b['articles'] if str(x).isdigit()}
-            q = ','.join('?' * len(ids)) or "''"
+            q = ','.join('?' * len(ids)) or 'NULL'
             ok = [r[0] for r in cx.execute(f'SELECT id FROM articles WHERE consultation=? AND id IN ({q})', (consultation, *ids)).fetchall()]
             if not ok:
                 raise HTTPException(400, 'La demande doit garder au moins un article')

@@ -504,4 +504,4 @@ def test_parametres_regles_import_export(client):
     assert f==[{'name':'Rexel','specialties':'CFO','contacts':[{'name':'Jean','role':'','email':'j@rexel.test','phone':''},{'name':'Paul','role':'','email':'p@rexel.test','phone':''}]}]
     z=client.get('/api/sauvegarde.zip')
     with zipfile.ZipFile(io.BytesIO(z.content)) as a:
-        assert 'sie.db' in a.namelist()
+        assert 'sie.db' in a.namelist() or 'sie.dump' in a.namelist()
