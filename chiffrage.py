@@ -152,3 +152,37 @@ def totaux(articles: list[dict]) -> dict:
         else:
             t['incomplets'] += 1
     return par_lot
+
+
+def _cle_designation(t: str) -> str:
+    t = _norm(t)
+    t = re.sub(r'[^a-z0-9]+', ' ', t)
+    return ' '.join(m for m in t.split() if m not in ('de', 'du', 'des', 'la', 'le', 'les', 'et', 'en', 'a', 'y', 'compris', 'pour', 'sur', 'avec'))
+
+
+def rapprocher_metre(articles: list[dict], lignes: list[dict], seuil: float = 0.78) -> list[dict]:
+    """Associe chaque ligne d'un métré SIE à un article : même numéro, sinon désignation la plus proche (≥ seuil).
+    Un article n'est pris qu'une fois ; une ligne sans correspondance est signalée (et pourra être ajoutée)."""
+    from difflib import SequenceMatcher
+    libres = {a['id']: a for a in articles}
+    cles = {a['id']: _cle_designation(a['designation']) for a in articles}
+    sortie = []
+    for l in lignes:
+        num = str(l.get('reference') or '').strip()
+        cle = _cle_designation(l.get('designation') or '')
+        choix, score = None, 0.0
+        if num:
+            choix = next((a for a in libres.values() if a.get('numero') and str(a['numero']).strip() == num), None)
+            score = 1.0 if choix else 0.0
+        if not choix and cle:
+            for a in libres.values():
+                s = SequenceMatcher(None, cle, cles[a['id']]).ratio()
+                if s > score:
+                    choix, score = a, s
+            if score < seuil:
+                choix = None
+        if choix:
+            libres.pop(choix['id'], None)
+        sortie.append({'ligne': l, 'article_id': choix['id'] if choix else None, 'score': round(score, 2),
+                       'designation_article': choix['designation'] if choix else None})
+    return sortie

@@ -934,7 +934,7 @@ async def chiffrage_depuis_dpgf(consultation: str, request: Request):
     if not an:
         raise HTTPException(409, "Lancer d'abord l'analyse du DCE.")
     inv = [e for e in json.loads(an['resultat']).get('inventaire') or [] if e['type'] == 'DPGF' and not e.get('doublon_de')
-           and not e.get('ancienne_version') and e['relpath'] in docs and docs[e['relpath']]['filename'].lower().endswith(DPGF_EXT)]
+           and not e.get('ancienne_version') and e['relpath'] in docs and docs[e['relpath']]['filename'].lower().endswith(DPGF_EXT + ('.xls',))]
     choix = [e for e in inv if str(e.get('lot') or '') == lot] or [e for e in inv if not e.get('lot')]
     if not choix:
         raise HTTPException(404, f"Aucune DPGF lisible (.xlsx) pour le lot {lot or '—'} dans le DCE.")
@@ -1029,6 +1029,117 @@ def chiffrage_supprimer(consultation: str, article_id: int):
     if not n:
         raise HTTPException(404, 'Article introuvable')
     return {'ok': True}
+
+
+@app.post('/api/chiffrage/{consultation}/metre')
+async def chiffrage_metre(consultation: str, request: Request):
+    # Applique un métré SIE (lignes lues dans son fichier Excel) : rapprochement avec les articles du lot, Qté SIE remplie.
+    # « appliquer: false » renvoie seulement le rapprochement pour vérification ; les lignes sans article peuvent être ajoutées.
+    safe_id(consultation)
+    body = await request.json()
+    lot = re.sub(r'[^0-9A-Za-z.]', '', str(body.get('lot') or ''))[:12]
+    lignes = []
+    for l in (body.get('lignes') or [])[:5000]:
+        q = l.get('quantite')
+        try:
+            q = None if q in (None, '') else float(str(q).replace(',', '.').replace(' ', '').replace('\u202f', ''))
+        except ValueError:
+            q = None
+        d = str(l.get('designation') or '').strip()
+        extra = {}
+        for k in ('heures', 'prix_fournisseur', 'coef'):
+            if l.get(k) not in (None, ''):
+                try:
+                    extra[k] = _valeur_article(k, l[k])
+                except (ValueError, TypeError):
+                    pass
+        ident = int(l['id']) if str(l.get('id') or '').strip().isdigit() else None
+        if d and (q is not None and q >= 0 or extra or ident):
+            lignes.append({'designation': d[:600], 'unite': str(l.get('unite') or '').strip()[:20], 'quantite': q,
+                           'reference': str(l.get('reference') or '').strip()[:40], 'id': ident, **extra})
+    if not lignes:
+        raise HTTPException(400, 'Aucune ligne avec désignation et quantité.')
+    with db() as cx:
+        arts = [dict(r) for r in cx.execute('SELECT id, numero, designation FROM articles WHERE consultation=? AND lot=?', (consultation, lot)).fetchall()]
+    ids = {a['id'] for a in arts}
+    directs = [l for l in lignes if l.get('id') in ids]          # réimport du classeur exporté : ID connu
+    res = [{'ligne': l, 'article_id': l['id'], 'score': 1.0, 'designation_article': l['designation']} for l in directs]
+    res += chiffrage.rapprocher_metre([a for a in arts if a['id'] not in {l['id'] for l in directs}], [l for l in lignes if l not in directs])
+    if body.get('appliquer'):
+        ajouter = bool(body.get('ajouter_manquants'))
+        ts = timestamp()
+        with LOCK, db() as cx:
+            ordre = cx.execute('SELECT MAX(ordre) FROM articles WHERE consultation=? AND lot=?', (consultation, lot)).fetchone()[0] or 0
+            for x in res:
+                l = x['ligne']
+                if x['article_id']:
+                    champs = {k: l[k] for k in ('heures', 'prix_fournisseur', 'coef') if k in l}
+                    if l['quantite'] is not None:
+                        champs['qte_sie'] = l['quantite']
+                    if champs:
+                        cx.execute(f"UPDATE articles SET {', '.join(k + '=?' for k in champs)}, updated=? WHERE id=?", [*champs.values(), ts, x['article_id']])
+                elif ajouter:
+                    ordre += 1
+                    cx.execute('INSERT INTO articles(consultation,lot,ordre,section,numero,designation,unite,qte_sie,famille,origine,updated) '
+                               'VALUES (?,?,?,?,?,?,?,?,?,?,?)', (consultation, lot, ordre, 'Ajouts du métré SIE', l['reference'], l['designation'],
+                                                                  l['unite'], l['quantite'], chiffrage.famille(l['designation']), 'métré', ts))
+        journaliser(consultation, 'chiffrage_metre', {'lot': lot, 'lignes': len(lignes), 'rapprochees': sum(1 for x in res if x['article_id']),
+                                                      'ajoutees': sum(1 for x in res if not x['article_id']) if ajouter else 0,
+                                                      'fichier': str(body.get('fichier') or '')[:200]})
+    return {'rapprochement': res, 'rapprochees': sum(1 for x in res if x['article_id']), 'lignes': len(lignes),
+            **(chiffrage_liste(consultation) if body.get('appliquer') else {})}
+
+
+@app.get('/api/chiffrage/{consultation}/export.xlsx')
+def chiffrage_export(consultation: str, lot: str = ''):
+    # Classeur de travail SIE : une ligne par article, formules de prix, colonne ID pour réimporter les modifications.
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    d = chiffrage_liste(consultation)
+    p = d['parametres']
+    arts = [a for a in d['articles'] if not lot or (a['lot'] or '') == lot]
+    wb = Workbook()
+    ws = wb.active
+    ws.title = ('Lot ' + lot if lot else 'Chiffrage')[:30]
+    ws['A1'] = f'Chiffrage SIE — {consultation}' + (f' — lot {lot}' if lot else '')
+    ws['A1'].font = Font(bold=True, size=13)
+    ws['A2'], ws['B2'] = 'Coefficient', p['coef']
+    ws['A3'], ws['B3'] = 'Taux horaire (€/h)', p['taux_horaire']
+    ws['B2'].number_format = '0%'
+    entetes = ['ID', 'Lot', 'Section', 'N°', 'Désignation', 'Famille', 'U', 'Qté DCE', 'Qté SIE', 'Heures / u', 'Prix fournisseur HT',
+               'Coef (vide = dossier)', 'PU vente HT', 'Total HT', 'Commentaire']
+    ws.append([])
+    ws.append(entetes)
+    h = ws.max_row
+    for c in ws[h]:
+        c.font = Font(bold=True, color='FFFFFF')
+        c.fill = PatternFill('solid', fgColor='1F4E8C')
+        c.alignment = Alignment(wrap_text=True, vertical='center')
+    for a in arts:
+        ws.append([a['id'], a['lot'], a['section'], a['numero'], a['designation'], a['famille'], a['unite'], a['qte_dce'], a['qte_sie'],
+                   a['heures'], a['prix_fournisseur'], a['coef'], None, None, a['commentaire']])
+        r = ws.max_row
+        coef = f'IF(L{r}="",$B$2,L{r})'
+        ws[f'M{r}'] = f'=IF(AND(K{r}="",J{r}=""),"",IF(K{r}="",0,K{r})*(1+{coef})+IF(J{r}="",0,J{r})*$B$3)'
+        ws[f'N{r}'] = f'=IF(OR(M{r}="",AND(I{r}="",H{r}="")),"",M{r}*IF(I{r}="",H{r},I{r}))'
+        for col in 'KMN':
+            ws[f'{col}{r}'].number_format = '#,##0.00 €'
+        ws[f'L{r}'].number_format = '0%'
+    fin = ws.max_row
+    ws.append([None] * 12 + ['Total HT', f'=SUM(N{h + 1}:N{fin})'])
+    ws[f'N{ws.max_row}'].number_format = '#,##0.00 €'
+    ws[f'M{ws.max_row}'].font = ws[f'N{ws.max_row}'].font = Font(bold=True)
+    for i, w in enumerate([7, 6, 26, 8, 60, 22, 7, 10, 10, 10, 14, 12, 14, 14, 30], 1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+    ws.column_dimensions['A'].hidden = True
+    ws.freeze_panes = ws[f'E{h + 1}']
+    mem = io.BytesIO()
+    wb.save(mem)
+    nom = f'Chiffrage_SIE_{consultation}' + (f'_lot{lot}' if lot else '') + '.xlsx'
+    journaliser(consultation, 'chiffrage_export', {'lot': lot, 'articles': len(arts)})
+    return Response(mem.getvalue(), media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                    headers={'Content-Disposition': "attachment; filename*=utf-8''" + quote(nom)})
 
 
 @app.get('/api/parametres/chiffrage')

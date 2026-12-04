@@ -316,3 +316,31 @@ def test_chiffrage_depuis_la_dpgf_et_calcul(client):
     r=client.post('/api/chiffrage/AO11/articles',json={'lot':'6','designation':'Bloc autonome BAES','unite':'U','qte_sie':8}).json()
     assert r['articles'][-1]['famille']=='Éclairage de sécurité' and r['totaux']['6']['articles']==3
     client.put('/api/parametres/chiffrage',json={'taux_horaire':None})
+
+
+def test_chiffrage_metre_et_export(client):
+    from openpyxl import Workbook, load_workbook
+    wb=Workbook(); ws=wb.active
+    ws.append(['N°','DESIGNATION','Unité','Qté','PU HT','Prix Total HT'])
+    ws.append(['1.1','Downlight LED 10 W','U']); ws.append(['1.2','Câble U1000R2V 3G2,5','ml'])
+    mem=io.BytesIO(); wb.save(mem)
+    client.post('/api/files/AO12/upload',files={'file':('DPGF lot 3.xlsx',mem.getvalue(),'application/octet-stream')},data={'category':'dce','relpath':'DCE/DPGF lot 3.xlsx'})
+    client.post('/api/analyse/AO12'); client.post('/api/chiffrage/AO12/depuis-dpgf',json={'lot':'3'})
+    lignes=[{'reference':'1.1','designation':'Spot','quantite':'24'},{'designation':'cable U1000 R2V 3G2.5','quantite':'120,5'},
+            {'designation':'Chemin de câbles 200 mm','quantite':40}]
+    r=client.post('/api/chiffrage/AO12/metre',json={'lot':'3','lignes':lignes}).json()           # aperçu : rien n'est écrit
+    assert r['rapprochees']==2 and 'articles' not in r
+    r=client.post('/api/chiffrage/AO12/metre',json={'lot':'3','lignes':lignes,'appliquer':True,'ajouter_manquants':True}).json()
+    q={a['designation']:a['qte_sie'] for a in r['articles']}
+    assert q['Downlight LED 10 W']==24 and q['Câble U1000R2V 3G2,5']==120.5 and q['Chemin de câbles 200 mm']==40
+    x=client.get('/api/chiffrage/AO12/export.xlsx?lot=3')
+    assert x.status_code==200 and 'Chiffrage_SIE_AO12_lot3.xlsx' in x.headers['content-disposition']
+    ws=load_workbook(io.BytesIO(x.content)).active
+    rows=[r for r in ws.iter_rows(values_only=True)]
+    h=next(i for i,r in enumerate(rows) if r and r[0]=='ID')
+    assert rows[h+1][4]=='Downlight LED 10 W' and str(rows[h+1][12]).startswith('=IF(')
+    # réimport du classeur : l'ID retrouve l'article, prix et heures repris
+    ident=rows[h+1][0]
+    r=client.post('/api/chiffrage/AO12/metre',json={'lot':'3','appliquer':True,'lignes':[{'id':ident,'designation':'Downlight LED 10 W','quantite':30,'prix_fournisseur':'12,5','heures':'0,25'}]}).json()
+    a=next(a for a in r['articles'] if a['id']==ident)
+    assert a['qte_sie']==30 and a['prix_fournisseur']==12.5 and a['heures']==0.25

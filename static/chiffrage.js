@@ -137,3 +137,58 @@ async function pfParamChifEnr(k,brut){
  try{pfParamChif=await sieJson('/api/parametres/chiffrage',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({[k]:v})});pfChif.charge={};toast('Paramètre enregistré.');render()}
  catch(e){alert(e.message)}
 }
+
+
+// ---- Import d'un métré SIE (Excel / CSV) et export du classeur de travail
+const PF_COLS_PLUS=[['id','ID (classeur exporté)',/^id$/i],['heures','Heures / u',/heure/i],['prix_fournisseur','Prix fournisseur',/prix\s*fourn|^pf\b|prix d.achat|achat/i],['coef','Coefficient',/^coef/i]];
+function pfChifColsAuto(p){
+ if(p.autoChif)return;p.autoChif=true;
+ if(typeof pfMetresAuto==='function')pfMetresAuto(p);
+ const h=(p.sheets[p.active].rows||[])[p.headers]||[],t=x=>String(x??'').trim();
+ for(const [k,,re] of PF_COLS_PLUS){const j=h.findIndex(c=>re.test(t(c)));p.columns[k]=j}
+ const qs=h.findIndex(c=>/qt[ée]\s*sie/i.test(t(c)));if(qs>=0)p.columns.quantite=qs;      // classeur exporté par l'outil
+}
+function pfChifLignesMetre(){
+ const p=metresPending;if(!p)return [];const rows=p.sheets[p.active].rows||[],c=p.columns,g=(r,k)=>c[k]!=null&&c[k]>=0?String(r[c[k]]??'').trim():'';
+ return rows.slice(Number(p.headers)+1).filter(r=>r.some(v=>String(v??'').trim())).map(r=>({designation:g(r,'designation'),unite:g(r,'unite'),quantite:g(r,'quantite'),reference:g(r,'reference'),id:g(r,'id'),heures:g(r,'heures'),prix_fournisseur:g(r,'prix_fournisseur'),coef:g(r,'coef')}))
+  .filter(l=>l.designation&&!/^(total|sous[- ]?total)/i.test(l.designation));
+}
+async function pfChifVerifierMetre(appliquer){
+ const id=sieCurrentId(),lot=pfChif.lot[id]??'',lignes=pfChifLignesMetre();
+ if(!lignes.length){alert('Aucune ligne avec une désignation : vérifiez la feuille, la ligne d’en-tête et les colonnes.');return}
+ pfChif.occupe='metre';render();
+ try{const r=await sieJson('/api/chiffrage/'+encodeURIComponent(id)+'/metre',{method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({lot,lignes,appliquer:!!appliquer,ajouter_manquants:!!pfChif.ajouterManquants,fichier:metresPending.fileName})});
+  if(appliquer){pfChif.donnees[id]=r;pfChif.metre=null;metresPending=null;toast(`Métré appliqué : ${r.rapprochees} article(s) mis à jour${pfChif.ajouterManquants?', '+(r.lignes-r.rapprochees)+' ajouté(s)':''}.`)}
+  else pfChif.metre=r}
+ catch(e){alert(e.message)}finally{pfChif.occupe='';render()}
+}
+function pfChifImportCarte(id){
+ const p=metresPending&&metresPending.caseId===id?metresPending:null;
+ const entree=`<label class="pf-drop"><input type="file" accept=".xlsx,.xlsm,.csv" onchange="pfChif.metre=null;metresFile(this)"><b>⇧ Importer un métré SIE</b><span>Excel ou CSV : une ligne par ouvrage avec désignation et quantité. Le classeur exporté ci-contre se réimporte aussi.</span></label>`;
+ if(!p)return entree;
+ pfChifColsAuto(p);
+ const rows=p.sheets[p.active].rows||[],h=rows[p.headers]||[],ncol=Math.min(40,Math.max(4,...rows.slice(0,60).map(r=>r.length)));
+ const opt=k=>`<option value="-1">—</option>`+Array.from({length:ncol},(_,j)=>`<option value="${j}" ${p.columns[k]===j?'selected':''}>${String.fromCharCode(65+(j%26))}${h[j]?' — '+esc(String(h[j]).slice(0,26)):''}</option>`).join('');
+ const cols=[['designation','Désignation'],['quantite','Quantité'],['unite','Unité'],['reference','N° / référence'],...PF_COLS_PLUS.map(([k,l])=>[k,l])];
+ const m=pfChif.metre;
+ const res=m?`<div class="pf-masques">${m.rapprochees} ligne(s) sur ${m.lignes} rattachée(s) à un article du lot · ${m.lignes-m.rapprochees} sans correspondance</div>
+  <div class="table-wrap pf-scroll"><table class="pf-table"><thead><tr><th>Ligne du métré</th><th class="right">Qté</th><th>Article du lot</th><th class="right">Proximité</th></tr></thead><tbody>${m.rapprochement.slice(0,300).map(x=>`<tr class="${x.article_id?'':'pf-ko'}"><td>${esc(x.ligne.designation)}</td><td class="right">${pfNb(x.ligne.quantite)}</td><td>${x.article_id?esc(x.designation_article):'<span class="badge amber">aucun</span>'}</td><td class="right muted">${x.article_id?Math.round(x.score*100)+' %':''}</td></tr>`).join('')}</tbody></table></div>
+  <div class="pf-edit-actions" style="margin-top:10px"><label class="pf-check"><input type="checkbox" ${pfChif.ajouterManquants?'checked':''} onchange="pfChif.ajouterManquants=this.checked"> Ajouter les lignes sans correspondance comme nouveaux articles</label><button class="btn primary" ${pfChif.occupe?'disabled':''} onclick="pfChifVerifierMetre(true)">✓ Appliquer le métré</button></div>`:'';
+ return `<div class="pf-import-metre"><div class="pf-ia-tete"><b>${esc(p.fileName)}</b><button class="btn sm ghost" onclick="metresPending=null;pfChif.metre=null;render()">Annuler</button></div>
+  <div class="pf-grid4">${p.sheets.length>1?`<label class="pf-f"><span>Feuille</span><select class="field" onchange="metresSetSheet(this.value);metresPending.autoChif=false;pfChif.metre=null;render()">${p.sheets.map((s,i)=>`<option value="${i}" ${p.active===i?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label>`:''}
+  <label class="pf-f"><span>Ligne d’en-tête</span><select class="field" onchange="metresPending.headers=Number(this.value);pfChif.metre=null;render()">${rows.slice(0,25).map((r,i)=>`<option value="${i}" ${p.headers===i?'selected':''}>Ligne ${i+1} — ${esc(r.filter(Boolean).slice(0,3).join(' · ').slice(0,36))}</option>`).join('')}</select></label>
+  ${cols.map(([k,l])=>`<label class="pf-f"><span>${l}</span><select class="field" onchange="metresPending.columns['${k}']=Number(this.value);pfChif.metre=null;render()">${opt(k)}</select></label>`).join('')}</div>
+  <div class="pf-edit-actions" style="margin:8px 0"><span class="muted">${pfChifLignesMetre().length} ligne(s) lue(s)</span><button class="btn ${m?'':'primary'}" ${pfChif.occupe?'disabled':''} onclick="pfChifVerifierMetre(false)">${pfChif.occupe==='metre'?'<span class="pf-spin"></span> Rapprochement…':'⇄ Rapprocher des articles du lot'}</button></div>${res}</div>`;
+}
+const pfChiffrageV2Base=pfChiffrageV2;
+pfChiffrageV2=function(){
+ let html=pfChiffrageV2Base();const id=sieCurrentId();const d=pfChif.donnees[id];
+ if(!d||d.erreur)return html;
+ const lot=pfChif.lot[id]??'';
+ const carte=pfCarte('Métré SIE et classeur Excel','Importez le métré de SIE pour remplir la Qté SIE (rapprochement par numéro puis par désignation), ou exportez le classeur de travail avec ses formules de prix.',
+  `<a class="btn sm" href="/api/chiffrage/${encodeURIComponent(id)}/export.xlsx?lot=${encodeURIComponent(lot)}">↓ Exporter le lot en Excel</a>`,`<div class="card-body">${pfChifImportCarte(id)}</div>`);
+ const i=html.indexOf('<section class="card pf-card ">',html.indexOf('Paramètres de prix'));
+ return i>0?html.slice(0,i)+carte+html.slice(i):html+carte;
+};
+PF_VUES.metres=pfChiffrageV2;

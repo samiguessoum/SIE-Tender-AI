@@ -46,3 +46,15 @@ def test_articles_depuis_dpgf_sans_titres():
     arts = C.articles_depuis_dpgf(structure, '6', 'doc1', 'DCE/DPGF Lot 6.xlsx')
     assert [a['designation'] for a in arts] == ["Réalisation des études d'exécution", 'Downlight LED 10 W']
     assert arts[0]['section'] == "ETUDES D'EXECUTION" and arts[1]['qte_dce'] == 24 and arts[1]['famille'] == 'Éclairage'
+
+
+def test_rapprochement_d_un_metre():
+    arts = [{'id': 1, 'numero': '1.1', 'designation': 'Downlight LED 10 W'},
+            {'id': 2, 'numero': '', 'designation': 'Câble U1000R2V 3G2,5'},
+            {'id': 3, 'numero': '', 'designation': 'Bloc autonome d’éclairage de sécurité'}]
+    lignes = [{'reference': '1.1', 'designation': 'Spot', 'quantite': 24},
+              {'reference': '', 'designation': 'cable U1000 R2V 3G2.5', 'quantite': 120},
+              {'reference': '', 'designation': 'Bloc autonome eclairage securite', 'quantite': 8},
+              {'reference': '', 'designation': 'Chemin de câbles 200 mm', 'quantite': 40}]
+    r = C.rapprocher_metre(arts, lignes)
+    assert [x['article_id'] for x in r] == [1, 2, 3, None]

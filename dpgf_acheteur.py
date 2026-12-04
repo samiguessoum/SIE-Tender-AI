@@ -118,10 +118,25 @@ def lire(chemin: str | Path) -> dict:
     """Structure de la DPGF : feuille de prix, colonnes, lignes typées, sections, sous-totaux et total."""
     from openpyxl import load_workbook
     donnees = Path(chemin).read_bytes()
-    wb_f = load_workbook(io.BytesIO(donnees), read_only=True, data_only=False)
-    wb_v = load_workbook(io.BytesIO(donnees), read_only=True, data_only=True)
     feuille, entete, roles, brut, cache = None, None, None, [], []
-    for ws in wb_f.worksheets:
+    if donnees[:8] == b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1':
+        # ancien format Excel (.xls) : lecture seule des valeurs (pas de réécriture possible dans ce format)
+        import xlrd
+        wb = xlrd.open_workbook(file_contents=donnees)
+        for sh in wb.sheets():
+            if sh.visibility:
+                continue
+            lignes = [(i + 1, [None if c in ('', None) else c for c in sh.row_values(i)[:20]]) for i in range(min(sh.nrows, 3000))]
+            r, ro = _trouver_entete(lignes)
+            if r:
+                feuille, entete, roles, brut = sh.name, r, ro, lignes
+                cache = [v for _, v in lignes]
+                break
+        wb_f = wb_v = None
+    else:
+        wb_f = load_workbook(io.BytesIO(donnees), read_only=True, data_only=False)
+        wb_v = load_workbook(io.BytesIO(donnees), read_only=True, data_only=True)
+    for ws in (wb_f.worksheets if wb_f else []):
         if ws.sheet_state != 'visible':
             continue
         lignes = []
@@ -132,8 +147,9 @@ def lire(chemin: str | Path) -> dict:
             feuille, entete, roles, brut = ws.title, r, ro, lignes
             cache = [list(row) for row in wb_v[ws.title].iter_rows(max_row=3000, max_col=20, values_only=True)]
             break
-    wb_f.close()
-    wb_v.close()
+    if wb_f:
+        wb_f.close()
+        wb_v.close()
     if not feuille:
         raise ValueError("Aucune feuille de prix reconnue (en-têtes Désignation / Unité / Quantité / PU introuvables).")
 
