@@ -456,3 +456,12 @@ def test_clauses_du_ccap(tmp_path):
     assert v['variation_prix'].lower().startswith('révisable')
     assert any(c['cle'] == 'autre_penalite' and c['valeur'].startswith('150 €') for c in res['clauses'])
     assert any(r['type'] == 'forme' and '20 pages' in r['texte'] for r in res['regles_memoire'])
+
+
+def test_versions_avec_code_de_consultation_et_type_de_piece():
+    ig = {'dirtq'}
+    a = A.cle_version('2026_01_01_DIRTQ _ CDPGF_cfo_cfa_montholon.xlsx', ig)
+    b = A.cle_version('p_2026-02-06_cdpgf_cfo_cfa_montholon.xlsx', ig)
+    c = A.cle_version('p_2026-01-30_cdpgf_cfo_cfa_milton.xlsx', ig)
+    assert a[0] == b[0] != c[0] and a[1] < b[1]
+    assert A.cle_version('DPGF Lot 6.xlsx')[0] != A.cle_version('DPGF Lot 7.xlsx')[0]

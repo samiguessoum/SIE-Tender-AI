@@ -729,7 +729,7 @@ def analyse_documents(consultation: str):
     docs=[dict(r) for r in rows]
     retenus = [re.sub(r'^(?:Lot|Macro-lot)\s*', '', str(l.get('numero', '')), flags=re.I).lstrip('0')
                for l in (_lots_fiche(consultation).get('lots') or []) if l.get('retenu')]
-    resultat=analyse_dce.analyser(docs, cache_dir=DATA/'texte', lots_retenus=retenus or None, corrections=_corrections(consultation))
+    resultat=analyse_dce.analyser(docs, cache_dir=DATA/'texte', lots_retenus=retenus or None, corrections=_corrections(consultation), consultation=consultation)
     ts=timestamp()
     with LOCK, db() as cx:
         cx.execute('INSERT INTO analyses(consultation,created,resultat) VALUES (?,?,?)',

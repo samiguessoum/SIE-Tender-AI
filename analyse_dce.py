@@ -217,7 +217,7 @@ def _mots_metier(t: str) -> set:
     return mots
 
 
-def cle_version(chemin: str):
+def cle_version(chemin: str, ignores: set | None = None):
     """(nom de base, rang) d'une pièce : « RC modifie bis.pdf » et « RC.pdf » ont la même base, le rang dit laquelle est la plus récente."""
     nom = sans_accents(chemin.rsplit('/', 1)[-1]).lower()
     nom = nom.rsplit('.', 1)[0] if '.' in nom else nom
@@ -229,7 +229,9 @@ def cle_version(chemin: str):
     rang = (modif, int(v.group(1)) if v else 0, int(v.group(2) or 0) if v else 0, ind.group(1) if ind else '', d.group(0).replace(' ', '').replace('-', '').replace('.', '') if d else '')
     base = re.sub(r'(?:\bv|version\s*)\d+(?:[.,]\d+)?\b|\bind(?:ice)?\.?\s*[a-z]\b|\bmodifie?e?s?\b|\bmaj\b|\bbis\b|\bter\b|'
                   r'(20\d{2})[- .]?\d{2}[- .]?\d{2}|\(\d+\)|\bcopie\b|\bcopy\b', ' ', nom)
-    base = re.sub(r'[^a-z0-9]+', ' ', base).strip()
+    # mots qui ne distinguent pas deux pièces : type de pièce, préfixe d'une lettre, code de la consultation
+    vides = {'dpgf', 'cdpgf', 'dqe', 'bpu', 'cctp', 'ccap', 'rc', 'ae', 'dce', 'p', 'v'} | set(ignores or ())
+    base = ' '.join(m for m in re.split(r'[^a-z0-9]+', base) if m and m not in vides)
     return base, rang
 
 
@@ -505,7 +507,7 @@ def lots_cites(texte: str) -> list[str]:
 
 
 def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus: list[str] | None = None,
-             corrections: dict | None = None) -> dict:
+             corrections: dict | None = None, consultation: str = '') -> dict:
     """documents : lignes de la table `documents` (id, relpath, filename, storepath, size, sha256)."""
     lecteur = Lecteur(cache_dir)
     corpus = Corpus()
@@ -540,9 +542,10 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
 
     # Anciennes versions : même pièce (même type, même nom de base), rang plus faible qu'une autre
     familles = {}
+    ignores = {m for m in re.split(r'[^a-z0-9]+', sans_accents(consultation).lower()) if len(m) >= 3 and not m.isdigit()}
     for e in inventaire:
         if e['type'] != 'IGNORE' and not e.get('doublon_de'):
-            base, rang = cle_version(e['relpath'])
+            base, rang = cle_version(e['relpath'], ignores)
             if base:
                 familles.setdefault((e['type'], base, e['lot'], Path(e['relpath']).suffix.lower()), []).append((rang, e))
     for membres in familles.values():
