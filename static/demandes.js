@@ -103,8 +103,8 @@ function pfDemandesV2(){
  const familles=[...new Set(arts.map(a=>a.famille))].sort((a,b)=>a.localeCompare(b,'fr'));
  const vis=arts.filter(a=>(!mots.length||mots.every(m=>pfDemNorm(a.designation+' '+a.section+' '+a.numero).includes(m)))&&(!F.famille||a.famille===F.famille)
   &&(!F.statut||(F.statut==='non'?!(parArt[a.id]||[]).length:(parArt[a.id]||[]).length)));
- const chips=`<div class="pf-dem-fams">${familles.map(f=>{const ids=arts.filter(a=>a.famille===f).map(a=>a.id),n=ids.filter(i=>sel.has(i)).length,dem=ids.filter(i=>(parArt[i]||[]).length).length;
-   return `<button class="pf-dem-fam ${n===ids.length?'on':n?'part':''}" title="Cocher / décocher toute la famille" onclick="pfDemCocherListe(${JSON.stringify(ids)},${n<ids.length})"><b>${esc(f)}</b> <span>${ids.length} art.${dem?` · ${dem} demandé(s)`:''}</span></button>`}).join('')}</div>`;
+ const chips=`<div class="pf-dem-fams">${familles.map(f=>{const ids=arts.filter(a=>a.famille===f).map(a=>a.id),n=ids.filter(i=>sel.has(i)).length,dem=ids.filter(i=>(parArt[i]||[]).some(d=>d.statut!=='brouillon')).length;
+   return `<button class="pf-dem-fam ${n===ids.length?'on':n?'part':''}" title="Cocher / décocher toute la famille" onclick="pfDemCocherListe(${JSON.stringify(ids)},${n<ids.length})"><b>${esc(f)}</b> <span>${ids.length} art.${dem?` · ${dem} envoyé(s)`:''}</span></button>`}).join('')}</div>`;
  const selFam=[...new Set(arts.filter(a=>sel.has(a.id)).map(a=>a.famille))];
  const fs=pfDemFournisseurs(selFam),Fm=pfDem.form,four=(sieSettings.suppliers||[]).find(s=>s.id===Fm.fournisseur),contacts=pfDemContacts(four);
  const formulaire=`<div class="pf-dem-form"><div class="pf-grid4">
