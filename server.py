@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import csv
 import hashlib
 import io
@@ -22,7 +23,7 @@ from urllib.parse import quote
 import fitz
 from docx import Document
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 from openpyxl import load_workbook
@@ -40,6 +41,7 @@ import memoire
 import chiffrage
 import bdd
 import etat as etat_app
+import authentification as auth
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get('SIE_DATA_DIR', ROOT / 'data')).resolve()
@@ -50,6 +52,13 @@ for path in (DATA, FILES, TEMP):
 DB = DATA / 'sie.db'
 LOCK = threading.RLock()
 app = FastAPI(title='SIE Tender Intelligence (prototype local)', version='1.0')
+MODE_AUTH = auth.mode(bdd.POSTGRES)
+# Personne connectée pour la requête en cours : {'identifiant', 'nom', 'role'} (vide en mode sans connexion)
+UTILISATEUR = contextvars.ContextVar('utilisateur', default={'identifiant': '', 'nom': '', 'role': 'admin'})
+
+
+def auteur():
+    return UTILISATEUR.get().get('identifiant') or ''
 
 
 analyse_dce.RACINE_FICHIERS = FILES
@@ -203,6 +212,15 @@ def setup():
         cx.execute('CREATE TABLE IF NOT EXISTS etat_versions (id INTEGER PRIMARY KEY AUTOINCREMENT, partie TEXT NOT NULL, '
                    'version INTEGER NOT NULL, empreinte TEXT NOT NULL, contenu TEXT NOT NULL, maj TEXT NOT NULL)')
         cx.execute('CREATE INDEX IF NOT EXISTS idx_etat_versions ON etat_versions(partie, version)')
+        # Comptes et sessions (connexion) ; le journal, les décisions et les versions notent leur auteur
+        cx.execute('CREATE TABLE IF NOT EXISTS comptes (identifiant TEXT PRIMARY KEY, nom TEXT NOT NULL DEFAULT \'\', '
+                   'email TEXT NOT NULL DEFAULT \'\', role TEXT NOT NULL, source TEXT NOT NULL, mot_de_passe TEXT, '
+                   'actif INTEGER NOT NULL DEFAULT 1, cree TEXT NOT NULL, derniere_connexion TEXT)')
+        cx.execute('CREATE TABLE IF NOT EXISTS sessions (empreinte TEXT PRIMARY KEY, identifiant TEXT NOT NULL, nom TEXT NOT NULL, '
+                   'role TEXT NOT NULL, cree TEXT NOT NULL, expire REAL NOT NULL, ip TEXT NOT NULL DEFAULT \'\')')
+        for table in ('journal', 'decisions', 'etat_versions'):
+            if 'auteur' not in cx.colonnes(table):
+                cx.execute(f"ALTER TABLE {table} ADD COLUMN auteur TEXT NOT NULL DEFAULT ''")
         # Chemins des fichiers enregistrés relativement au dossier des fichiers (« <consultation>/<id> ») : la base
         # reste valable si le dossier de données change de place (autre poste, serveur, sauvegarde restaurée).
         # Les anciens chemins absolus sont convertis quand le fichier est bien à sa place attendue.
@@ -216,8 +234,8 @@ setup()
 def journaliser(consultation, action: str, detail=''):
     try:
         with LOCK, db() as cx:
-            cx.execute('INSERT INTO journal(ts,consultation,action,detail) VALUES (?,?,?,?)',
-                       (timestamp(), consultation, action, detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False)))
+            cx.execute('INSERT INTO journal(ts,consultation,action,detail,auteur) VALUES (?,?,?,?,?)',
+                       (timestamp(), consultation, action, detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False), auteur()))
     except bdd.ERREURS:
         pass
 
@@ -280,7 +298,7 @@ def get_doc(consultation, doc_id):
 
 def _etat_charger(cx):
     """Assemble l'état des écrans à partir des tables. Renvoie (état ou None, versions par partie)."""
-    glob = {r['cle']: r for r in cx.execute('SELECT cle, contenu, version FROM etat_global').fetchall()}
+    glob = {r['cle']: r for r in cx.execute("SELECT cle, contenu, version FROM etat_global WHERE cle IN ('referentiels','interface')").fetchall()}
     rows = cx.execute('SELECT * FROM consultations ORDER BY ordre, id').fetchall()
     if not glob and not rows:
         return None, {}
@@ -301,10 +319,18 @@ def _etat_charger(cx):
             elements[cle] = etat_app.element_depuis_ligne(prefixe, r['id'], r, enfants.get(r['id'], []))
             versions[cle] = r['version']
     ref = json.loads(glob['referentiels']['contenu']) if 'referentiels' in glob else {}
-    itf = json.loads(glob['interface']['contenu']) if 'interface' in glob else {}
+    cle_itf = _cle_interface()
+    if cle_itf not in glob:
+        glob.update({r['cle']: r for r in cx.execute('SELECT cle, contenu, version FROM etat_global WHERE cle=?', (cle_itf,)).fetchall()})
+    itf = json.loads(glob[cle_itf]['contenu']) if cle_itf in glob else json.loads(glob['interface']['contenu']) if 'interface' in glob else {}
     if 'referentiels' in glob:
         versions['referentiels'] = glob['referentiels']['version']
     return etat_app.assembler(parties, etat_app.assembler_listes(elements, ref), itf), versions
+
+
+def _cle_interface():
+    # Écran ouvert, consultation sélectionnée, filtres : propres à chaque personne connectée
+    return 'interface:' + auteur() if auteur() else 'interface'
 
 
 def get_state():
@@ -323,8 +349,8 @@ def _empreinte_version(cx, partie, version):
 
 
 def _archiver_version(cx, partie, version, contenu, maintenant):
-    cx.execute('INSERT INTO etat_versions(partie,version,empreinte,contenu,maj) VALUES(?,?,?,?,?)',
-               (partie, version, etat_app.empreinte(contenu), etat_app.canon(contenu), maintenant))
+    cx.execute('INSERT INTO etat_versions(partie,version,empreinte,contenu,maj,auteur) VALUES(?,?,?,?,?,?)',
+               (partie, version, etat_app.empreinte(contenu), etat_app.canon(contenu), maintenant, auteur()))
     cx.execute('DELETE FROM etat_versions WHERE partie=? AND version<=?', (partie, version - 50))
 
 
@@ -401,8 +427,8 @@ def _ecrire_consultation(cx, cid, partie, ordre, version, empreinte, maintenant,
         derniere = cx.execute('SELECT decision, commentaire FROM decisions WHERE consultation=? ORDER BY id DESC LIMIT 1', (cid,)).fetchone()
         if (derniere is None and (decision['decision'] or decision['commentaire'])) or \
                 (derniere is not None and (derniere['decision'], derniere['commentaire']) != (decision['decision'], decision['commentaire'])):
-            cx.execute('INSERT INTO decisions(consultation,decision,commentaire,created) VALUES(?,?,?,?)',
-                       (cid, decision['decision'], decision['commentaire'], maintenant))
+            cx.execute('INSERT INTO decisions(consultation,decision,commentaire,created,auteur) VALUES(?,?,?,?,?)',
+                       (cid, decision['decision'], decision['commentaire'], maintenant, auteur()))
 
 
 def _supprimer_partie(cx, cle):
@@ -431,7 +457,8 @@ def _etat_enregistrer(cx, nouvel, base=None, confirme=False, historiser=True):
     parties = {'c:' + cid: p for cid, p in consultations.items()}
     parties.update(elements)
     actuelles = _versions_actuelles(cx)
-    glob = {r['cle']: r for r in cx.execute('SELECT cle, version, empreinte FROM etat_global').fetchall()}
+    cle_itf = _cle_interface()
+    glob = {r['cle']: r for r in cx.execute('SELECT cle, version, empreinte FROM etat_global WHERE cle IN (?,?)', ('referentiels', cle_itf)).fetchall()}
     conflits, ecrire, supprimer = [], {}, []
 
     def decider(cle, contenu, actuelle):
@@ -509,7 +536,7 @@ def _etat_enregistrer(cx, nouvel, base=None, confirme=False, historiser=True):
         _archiver_version(cx, cle, version, contenu, maintenant)
     for cle in supprimer:
         _supprimer_partie(cx, cle)
-    for cle, contenu, versionner in (('referentiels', referentiels, ecrire_ref), ('interface', interface, None)):
+    for cle, contenu, versionner in (('referentiels', referentiels, ecrire_ref), (cle_itf, interface, None)):
         actuelle = glob.get(cle)
         e = etat_app.empreinte(contenu)
         if versionner is False or (actuelle is not None and actuelle['empreinte'] == e):
@@ -586,6 +613,212 @@ _migrer_app_state()
 @app.get('/')
 def root():
     return FileResponse(ROOT / 'static' / 'index.html', headers={'Cache-Control': 'no-cache'})
+
+
+# ------------------------------------------------------------------------------------------- connexion et droits
+LIMITEUR = auth.Limiteur()
+CHEMINS_PUBLICS = ('/static/', '/api/health', '/api/auth/', '/connexion')
+# Actions réservées aux administrateurs (méthode, début du chemin) ; le reste de l'écriture : chargés d'affaires
+ADMIN = (('DELETE', '/api/consultations/'), ('POST', '/api/integrite/corriger'), ('POST', '/api/state/historique/'),
+         ('GET', '/api/sauvegarde.zip'), ('PUT', '/api/parametres/'), ('POST', '/api/parametres/'),
+         ('GET', '/api/parametres/export.json'), ('*', '/api/comptes'))
+
+
+def droit_requis(methode: str, chemin: str) -> str:
+    for m, debut in ADMIN:
+        if (m == '*' or m == methode) and chemin.startswith(debut):
+            return 'admin'
+    return 'lecture' if methode in ('GET', 'HEAD', 'OPTIONS') else 'charge'
+
+
+def _ip(request) -> str:
+    fw = request.headers.get('x-forwarded-for', '')
+    return (fw.split(',')[0].strip() if fw else (request.client.host if request.client else ''))[:64]
+
+
+def _session(jeton):
+    if not jeton:
+        return None
+    with db() as cx:
+        r = cx.execute('SELECT identifiant, nom, role, expire FROM sessions WHERE empreinte=?', (auth.empreinte_jeton(jeton),)).fetchone()
+        if r is None or r['expire'] < datetime.now(timezone.utc).timestamp():
+            return None
+        c = cx.execute('SELECT actif FROM comptes WHERE identifiant=?', (r['identifiant'],)).fetchone()
+        if c is not None and not c['actif']:
+            return None
+    return {'identifiant': r['identifiant'], 'nom': r['nom'], 'role': r['role']}
+
+
+@app.middleware('http')
+async def controle_acces(request: Request, call_next):
+    chemin, methode = request.url.path, request.method
+    if MODE_AUTH == 'aucune':
+        return await call_next(request)
+    # Requêtes d'écriture venant d'un autre site : refusées (le cookie de session est déjà SameSite=Lax)
+    origine = request.headers.get('origin')
+    if methode not in ('GET', 'HEAD', 'OPTIONS') and origine and origine.split('://', 1)[-1] != request.headers.get('host', ''):
+        return JSONResponse({'detail': 'Origine refusée'}, status_code=403)
+    u = await asyncio.to_thread(_session, request.cookies.get(auth.COOKIE))
+    if u is None:
+        if chemin.startswith(CHEMINS_PUBLICS):
+            return await call_next(request)
+        if chemin == '/':
+            return RedirectResponse('/connexion', status_code=303)
+        return JSONResponse({'detail': 'Session expirée : reconnectez-vous'}, status_code=401)
+    requis = droit_requis(methode, chemin)
+    if auth.NIVEAU.get(u['role'], 0) < auth.NIVEAU[requis]:
+        return JSONResponse({'detail': 'Action réservée aux administrateurs' if requis == 'admin'
+                             else 'Accès en lecture seule : cette modification n’est pas permise'}, status_code=403)
+    jeton = UTILISATEUR.set(u)
+    try:
+        return await call_next(request)
+    finally:
+        UTILISATEUR.reset(jeton)
+
+
+@app.get('/connexion')
+def page_connexion():
+    return FileResponse(ROOT / 'static' / 'connexion.html', headers={'Cache-Control': 'no-cache'})
+
+
+@app.post('/api/auth/connexion')
+async def connexion(request: Request):
+    if MODE_AUTH == 'aucune':
+        return {'ok': True, 'mode': MODE_AUTH}
+    try:
+        b = await request.json()
+    except ValueError:
+        raise HTTPException(400, 'Requête invalide')
+    ident = auth.normaliser_identifiant(str(b.get('identifiant') or ''))
+    mdp = str(b.get('mot_de_passe') or '')
+    ip = _ip(request)
+    if LIMITEUR.bloque('u:' + ident, 'ip:' + ip):
+        raise HTTPException(429, 'Trop d’essais : réessayez dans 10 minutes')
+    if not ident or not mdp:
+        raise HTTPException(400, 'Saisissez votre identifiant et votre mot de passe')
+    maintenant = timestamp()
+    if MODE_AUTH == 'ldap':
+        try:
+            infos = await asyncio.to_thread(auth.ldap_authentifier, ident, mdp)
+        except auth.AnnuaireErreur as exc:
+            journaliser(None, 'connexion_annuaire_indisponible', {'identifiant': ident, 'erreur': str(exc)[:300]})
+            raise HTTPException(503, 'L’annuaire Windows ne répond pas : réessayez, ou prévenez l’administrateur')
+        with LOCK, db() as cx:
+            c = cx.execute('SELECT actif FROM comptes WHERE identifiant=?', (ident,)).fetchone()
+            if infos and c is not None and not c['actif']:
+                infos = None                                   # désactivé dans l'outil par un administrateur
+            if infos:
+                cx.execute('INSERT INTO comptes(identifiant,nom,email,role,source,actif,cree,derniere_connexion) VALUES(?,?,?,?,?,1,?,?) '
+                           'ON CONFLICT(identifiant) DO UPDATE SET nom=excluded.nom, email=excluded.email, role=excluded.role, '
+                           'source=excluded.source, derniere_connexion=excluded.derniere_connexion',
+                           (ident, infos['nom'], infos['email'], infos['role'], 'annuaire', maintenant, maintenant))
+    else:
+        with LOCK, db() as cx:
+            c = cx.execute("SELECT * FROM comptes WHERE identifiant=? AND source='locale'", (ident,)).fetchone()
+            ok = c is not None and c['actif'] and c['mot_de_passe'] and auth.verifier(mdp, c['mot_de_passe'])
+            infos = {'nom': c['nom'], 'role': c['role']} if ok else None
+            if infos:
+                cx.execute('UPDATE comptes SET derniere_connexion=? WHERE identifiant=?', (maintenant, ident))
+    if not infos:
+        LIMITEUR.echec('u:' + ident, 'ip:' + ip)
+        journaliser(None, 'connexion_refusee', {'identifiant': ident, 'ip': ip})
+        raise HTTPException(401, 'Identifiant ou mot de passe incorrect, ou compte sans accès à l’outil')
+    LIMITEUR.reussite('u:' + ident)
+    jeton, empreinte = auth.nouveau_jeton()
+    fin = datetime.now(timezone.utc).timestamp() + auth.DUREE_SESSION
+    with LOCK, db() as cx:
+        cx.execute('DELETE FROM sessions WHERE expire<?', (datetime.now(timezone.utc).timestamp(),))
+        cx.execute('INSERT INTO sessions(empreinte,identifiant,nom,role,cree,expire,ip) VALUES(?,?,?,?,?,?,?)',
+                   (empreinte, ident, infos['nom'] or ident, infos['role'], maintenant, fin, ip))
+    jt = UTILISATEUR.set({'identifiant': ident, 'nom': infos['nom'], 'role': infos['role']})
+    try:
+        journaliser(None, 'connexion', {'ip': ip, 'role': infos['role']})
+    finally:
+        UTILISATEUR.reset(jt)
+    r = JSONResponse({'ok': True, 'nom': infos['nom'] or ident, 'role': infos['role']})
+    https = request.url.scheme == 'https' or request.headers.get('x-forwarded-proto') == 'https'
+    r.set_cookie(auth.COOKIE, jeton, max_age=auth.DUREE_SESSION, httponly=True, samesite='lax', secure=https, path='/')
+    return r
+
+
+@app.post('/api/auth/deconnexion')
+def deconnexion(request: Request):
+    j = request.cookies.get(auth.COOKIE)
+    if j:
+        with LOCK, db() as cx:
+            cx.execute('DELETE FROM sessions WHERE empreinte=?', (auth.empreinte_jeton(j),))
+    r = JSONResponse({'ok': True})
+    r.delete_cookie(auth.COOKIE, path='/')
+    return r
+
+
+@app.get('/api/auth/moi')
+def moi(request: Request):
+    u = _session(request.cookies.get(auth.COOKIE)) if MODE_AUTH != 'aucune' else UTILISATEUR.get()
+    if u is None:
+        raise HTTPException(401, 'Non connecté')
+    return {'mode': MODE_AUTH, **u, 'libelle_role': auth.ROLES.get(u['role'], u['role'])}
+
+
+@app.get('/api/comptes')
+def comptes_liste():
+    with db() as cx:
+        rows = cx.execute('SELECT identifiant, nom, email, role, source, actif, cree, derniere_connexion FROM comptes ORDER BY nom, identifiant').fetchall()
+    return {'mode': MODE_AUTH, 'roles': auth.ROLES, 'comptes': [dict(r) for r in rows]}
+
+
+@app.post('/api/comptes')
+async def comptes_creer(request: Request):
+    """Compte local (mode « locale » seulement : en mode annuaire, les comptes viennent de Windows)."""
+    if MODE_AUTH != 'locale':
+        raise HTTPException(400, 'Les comptes viennent de l’annuaire Windows : ajoutez la personne au groupe voulu')
+    b = await request.json()
+    ident = auth.normaliser_identifiant(str(b.get('identifiant') or ''))
+    role = str(b.get('role') or '')
+    mdp = str(b.get('mot_de_passe') or '')
+    if not ident or role not in auth.ROLES:
+        raise HTTPException(400, 'Identifiant ou rôle invalide')
+    if (err := auth.mot_de_passe_valable(mdp)):
+        raise HTTPException(400, 'Mot de passe : ' + err)
+    with LOCK, db() as cx:
+        if cx.execute('SELECT 1 FROM comptes WHERE identifiant=?', (ident,)).fetchone():
+            raise HTTPException(409, 'Ce compte existe déjà')
+        cx.execute("INSERT INTO comptes(identifiant,nom,email,role,source,mot_de_passe,actif,cree) VALUES(?,?,?,?,'locale',?,1,?)",
+                   (ident, str(b.get('nom') or '')[:120], str(b.get('email') or '')[:200], role, auth.hacher(mdp), timestamp()))
+    journaliser(None, 'compte_cree', {'identifiant': ident, 'role': role})
+    return comptes_liste()
+
+
+@app.patch('/api/comptes/{identifiant}')
+async def comptes_modifier(identifiant: str, request: Request):
+    """Rôle (comptes locaux), activation (tous : couper l'accès à l'outil sans toucher à Windows), mot de passe (locaux)."""
+    b = await request.json()
+    with LOCK, db() as cx:
+        c = cx.execute('SELECT * FROM comptes WHERE identifiant=?', (identifiant,)).fetchone()
+        if c is None:
+            raise HTTPException(404, 'Compte introuvable')
+        if identifiant == auteur() and ('actif' in b and not b['actif'] or b.get('role', 'admin') != 'admin'):
+            raise HTTPException(400, 'Vous ne pouvez pas retirer vos propres droits d’administrateur')
+        if 'actif' in b:
+            cx.execute('UPDATE comptes SET actif=? WHERE identifiant=?', (1 if b['actif'] else 0, identifiant))
+            if not b['actif']:
+                cx.execute('DELETE FROM sessions WHERE identifiant=?', (identifiant,))
+        if 'role' in b:
+            if c['source'] != 'locale':
+                raise HTTPException(400, 'Le rôle d’un compte Windows se règle par ses groupes dans l’annuaire')
+            if b['role'] not in auth.ROLES:
+                raise HTTPException(400, 'Rôle inconnu')
+            cx.execute('UPDATE comptes SET role=? WHERE identifiant=?', (b['role'], identifiant))
+            cx.execute('UPDATE sessions SET role=? WHERE identifiant=?', (b['role'], identifiant))
+        if 'mot_de_passe' in b:
+            if c['source'] != 'locale':
+                raise HTTPException(400, 'Le mot de passe d’un compte Windows se change dans Windows')
+            if (err := auth.mot_de_passe_valable(str(b['mot_de_passe']))):
+                raise HTTPException(400, 'Mot de passe : ' + err)
+            cx.execute('UPDATE comptes SET mot_de_passe=? WHERE identifiant=?', (auth.hacher(str(b['mot_de_passe'])), identifiant))
+            cx.execute('DELETE FROM sessions WHERE identifiant=?', (identifiant,))
+    journaliser(None, 'compte_modifie', {'identifiant': identifiant, **{k: (v if k != 'mot_de_passe' else '***') for k, v in b.items()}})
+    return comptes_liste()
 
 
 @app.get('/api/health')
@@ -1192,7 +1425,7 @@ async def alertes_maj(consultation: str, alerte_id: int, request: Request):
 def journal_liste(consultation: str, limit: int = 200):
     safe_id(consultation)
     with db() as cx:
-        rows=cx.execute('SELECT ts,action,detail FROM journal WHERE consultation=? ORDER BY id DESC LIMIT ?',
+        rows=cx.execute('SELECT ts,action,detail,auteur FROM journal WHERE consultation=? ORDER BY id DESC LIMIT ?',
                         (consultation,max(1,min(limit,2000)))).fetchall()
     return {'journal':[dict(r) for r in rows]}
 

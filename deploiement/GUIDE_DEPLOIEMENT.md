@@ -131,7 +131,35 @@ Le schéma de la base est mis à jour automatiquement par l'application au déma
 | Espace disque | `df -h /srv` |
 | Sauvegarde ponctuelle | `deploiement/sauvegarde.sh` |
 
-## À venir
+## 9. Connexion avec les comptes Windows (Active Directory)
 
-Connexion avec les comptes Windows (Active Directory) : prévue à l'étape « Utilisateurs et droits » ; il faudra alors
-un compte de service en lecture sur l'annuaire (LDAPS).
+Chaque personne se connecte avec son identifiant et son mot de passe Windows. Le serveur les vérifie auprès d'un
+contrôleur de domaine en **LDAPS** (port 636, chiffré) ; le mot de passe n'est jamais enregistré. Aucun compte de service
+n'est nécessaire : c'est le compte de la personne qui lit sa propre fiche dans l'annuaire.
+
+**À faire par le prestataire informatique**
+
+1. Créer trois groupes de sécurité (noms modifiables dans `.env`) et y placer les personnes :
+   | Groupe | Rôle dans l'outil |
+   | --- | --- |
+   | `SIE-Tender-Admin` | Administrateur : paramètres, comptes, suppressions, sauvegardes, restauration |
+   | `SIE-Tender-Charge` | Chargé d'affaires : prépare les réponses (tout sauf ce qui précède) |
+   | `SIE-Tender-Lecture` | Lecture seule : consulte sans rien modifier |
+   Une personne dans aucun de ces groupes n'a pas accès. Si elle est dans plusieurs, le rôle le plus élevé l'emporte.
+   Seule l'appartenance **directe** compte (pas les groupes imbriqués).
+2. Vérifier que LDAPS est actif sur au moins un contrôleur de domaine et que la VM le joint :
+   `openssl s_client -connect dc1.sie.local:636 -brief </dev/null`
+3. Exporter le certificat de l'autorité de certification qui a signé celui du contrôleur (format PEM, Base-64) et le
+   déposer dans `/srv/sie-tender/donnees/certificats/ca-sie.pem`.
+4. Renseigner dans `.env` : `SIE_AUTH=ldap`, `SIE_LDAP_URL`, `SIE_LDAP_DOMAINE`, `SIE_LDAP_BASE`, `SIE_LDAP_CA`
+   (voir `.env.exemple`), puis `docker compose up -d`.
+
+**Vérifier** : se connecter sur `https://<SIE_DOMAINE>` avec un compte de chaque groupe. Les refus et les erreurs de
+l'annuaire sont visibles dans le journal : `docker compose logs app` et Paramètres › Système › Comptes.
+
+**Couper un accès** : retirer la personne des groupes (effet à sa prochaine connexion), ou, immédiatement,
+Paramètres › Système › Comptes › « Couper l'accès ». Une session dure 10 heures.
+
+**Essai sans annuaire** (`SIE_AUTH=locale`) : créer le premier administrateur avec
+`docker compose exec app python outils/compte_local.py <identifiant> --role admin --nom "Prénom Nom"` ;
+les autres comptes se créent ensuite dans Paramètres › Système › Comptes.

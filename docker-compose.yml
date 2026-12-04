@@ -34,8 +34,18 @@ services:
       SIE_DATA_DIR: /data
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-}
+      # Connexion : ldap (annuaire Windows de SIE) sur le serveur ; locale pour un essai sans annuaire
+      SIE_AUTH: ${SIE_AUTH:-locale}
+      SIE_LDAP_URL: ${SIE_LDAP_URL:-}
+      SIE_LDAP_DOMAINE: ${SIE_LDAP_DOMAINE:-}
+      SIE_LDAP_BASE: ${SIE_LDAP_BASE:-}
+      SIE_LDAP_CA: ${SIE_LDAP_CA:-}
+      SIE_GROUPE_ADMIN: ${SIE_GROUPE_ADMIN:-SIE-Tender-Admin}
+      SIE_GROUPE_CHARGE: ${SIE_GROUPE_CHARGE:-SIE-Tender-Charge}
+      SIE_GROUPE_LECTURE: ${SIE_GROUPE_LECTURE:-SIE-Tender-Lecture}
     volumes:
       - ${SIE_DONNEES:-./donnees}/fichiers:/data
+      - ${SIE_DONNEES:-./donnees}/certificats:/certs:ro
     # accessible seulement par Caddy (HTTPS)
 
   caddy:

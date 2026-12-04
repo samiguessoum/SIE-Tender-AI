@@ -7,6 +7,7 @@ let siePendingFiles=[], sieFileCache={}, sieFindings={}, sieUploadBusy=false;
 let sieStorageStatus='Chargement des données locales…';
 const sieApi=async(url,opts={})=>{
  const response=await fetch(url,opts);
+ if(response.status===401&&!String(url).startsWith('/api/auth/')){location.href='/connexion';throw Error('Session expirée : reconnexion…')}
  if(!response.ok){let detail='';try{const x=await response.json();detail=String(x.detail||'')}catch(e){}throw Error(detail||`Erreur HTTP ${response.status}`)}
  return response;
 };
@@ -64,7 +65,11 @@ function sieMajVersions(r){
   sieAutresModifs=true;toast('Des modifications faites sur un autre poste sont disponibles : rechargez la page pour les voir.');
  }
 }
+// Personne connectée (mode, identifiant, nom, rôle) ; en lecture seule, rien n'est enregistré depuis ce poste
+let sieMoi={mode:'aucune',role:'admin',nom:'',identifiant:''};
+const sieLectureSeule=()=>sieMoi.role==='lecture';
 async function siePersist(){
+ if(sieLectureSeule()){sieDirty=false;sieStorageStatus='Lecture seule : aucune modification enregistrée';return}
  if(!sieReady||sieSaving){sieDirty=true;return}
  sieSaving=true; sieDirty=false;
  try{
@@ -318,6 +323,7 @@ window.addEventListener('beforeunload',()=>{if(sieReady&&!sieSaving){const paylo
 
 (async function sieStartup(){
  try{
+  try{sieMoi=await sieJson('/api/auth/moi')}catch(e){if(/Non connecté/.test(e.message)){location.href='/connexion';return}}
   const saved=await sieJson('/api/state');
   sieVersions=saved.versions||{};
   if(saved.data){sieApplySnapshot(saved.data);sieStorageStatus='Données restaurées depuis le serveur local';}

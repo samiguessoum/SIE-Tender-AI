@@ -28,4 +28,6 @@ services:
       SIE_DATABASE_URL: postgresql://sie:tests@db-tests:5432/tests
       OPENAI_API_KEY: ""
       SIE_IA_FOURNISSEUR: ""
+      # les tests d'API historiques tournent sans connexion ; test_connexion_api.py active la connexion lui-même
+      SIE_AUTH: aucune
     command: ["sh", "-c", "python outils/vider_base_tests.py && python -m pytest tests -q -p no:cacheprovider"]
