@@ -357,7 +357,7 @@ def test_demande_de_prix_fournisseur(client, monkeypatch):
         'articles':ids,'echeance':'2027-01-15','objet_marche':'Réhabilitation du gymnase','intitule_lot':'Électricité','signature':'SIE'}).json()
     d=r['demandes'][0]
     assert d['statut']=='brouillon' and sorted(d['articles'])==sorted(ids) and r['smtp']['configure'] is False
-    assert d['objet']=='Demande de prix — Réhabilitation du gymnase — lot 3 — Électricité' and '15/01/2027' in d['message'] and 'M. Martin' in d['message']
+    assert d['objet']=='Demande de prix — Réhabilitation du gymnase — Lot 3' and 'avant le 15/01/2027' in d['message'] and 'Bonjour M. Martin,' in d['message']
     # tableau à compléter : désignations et quantités, ID masqué, aucun prix SIE
     x=client.get(f"/api/demandes/AO12/{d['id']}/tableau.xlsx")
     ws=load_workbook(io.BytesIO(x.content)).active

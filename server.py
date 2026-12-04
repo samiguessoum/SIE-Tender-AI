@@ -1319,7 +1319,7 @@ def demandes_supprimer(consultation: str, demande_id: int):
 
 def _piece_demande(consultation, d):
     arts = _articles_demande(consultation, d)
-    objet_marche = re.sub(r'^Demande de prix — ', '', d['objet']).split(' — lot ')[0]
+    objet_marche = analyses_resume()['consultations'].get(consultation, {}).get('objet') or consultation
     return (demandes_prix.tableau_xlsx(consultation, objet_marche, d['lot'], d['fournisseur'], d['echeance'], arts),
             demandes_prix.nom_tableau(consultation, d['lot'], d['fournisseur']))
 

@@ -31,21 +31,25 @@ def quantite(article: dict):
     return article.get('qte_sie') if article.get('qte_sie') is not None else article.get('qte_dce')
 
 
+def _court(texte: str, n: int = 60) -> str:
+    texte = ' '.join(str(texte).split())
+    return texte if len(texte) <= n else texte[:n].rsplit(' ', 1)[0].rstrip(' ,;:-—') + '…'
+
+
 def message_defaut(consultation: str, objet_marche: str, lot: str, intitule_lot: str, n_articles: int, echeance: str,
                    consignes: str, contact: str, signature: str) -> tuple[str, str]:
-    """Objet et corps du message proposés ; SIE les relit et les modifie avant l'envoi."""
-    lot_txt = f'lot {lot}' + (f' — {intitule_lot}' if intitule_lot else '') if lot else ''
-    objet = f'Demande de prix — {objet_marche or consultation}' + (f' — {lot_txt}' if lot_txt else '')
+    """Objet et corps courts proposés ; SIE les relit et les modifie avant l'envoi."""
+    affaire = objet_marche or consultation
+    objet = f'Demande de prix — {_court(affaire)}' + (f' — Lot {lot}' if lot else '')
+    date = date_fr(echeance) if echeance else ''
     lignes = [f'Bonjour{" " + contact if contact else ""},', '',
-              f'Dans le cadre de notre réponse à l’appel d’offres « {objet_marche or consultation} »' + (f' ({lot_txt})' if lot_txt else '')
-              + f', nous vous remercions de nous transmettre votre meilleure offre de prix pour les {n_articles} article(s) du tableau joint.', '',
-              'Merci de compléter dans le tableau le prix unitaire HT, la marque et la référence proposées ainsi que le délai, '
-              'en indiquant toute variante ou équivalence technique.']
-    if echeance and date_fr(echeance):
-        lignes += ['', f'Nous souhaitons recevoir votre offre avant le {date_fr(echeance)}.']
+              f'Merci de nous transmettre votre meilleur prix pour les {n_articles} article(s) du tableau joint'
+              + (f' avant le {date}' if date else '') + '.', '',
+              f'Affaire : {affaire}' + (f' — lot {lot}' if lot else ''),
+              'À compléter dans le tableau : prix unitaire HT, marque / référence, délai.']
     if consignes.strip():
-        lignes += ['', consignes.strip()]
-    lignes += ['', 'Nous restons à votre disposition pour toute précision.', '', 'Cordialement,', signature or 'SIE']
+        lignes += [consignes.strip()]
+    lignes += ['', 'Cordialement,', signature or 'SIE']
     return objet, '\n'.join(lignes)
 
 
