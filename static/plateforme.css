@@ -294,3 +294,32 @@ tr.pf-incomplet .pf-des div{color:#3d4a60}
 .pf-lecture-bandeau{margin:0 0 18px;padding:10px 14px;border-radius:10px;background:#fff7e6;border:1px solid #f1d39a;color:#7a4b00;font-size:13.5px}
 .pf-lecture-off,button.pf-lecture-off:hover{opacity:.45;cursor:not-allowed;pointer-events:none}
 #app input:disabled,#app select:disabled,#app textarea:disabled{background:#f4f6f8;color:#3b4a5c;cursor:not-allowed}
+
+/* menu du compte (pastille en haut à droite) */
+.pf-av-bouton{cursor:pointer;transition:box-shadow .15s}
+.pf-av-bouton:hover,.pf-av-bouton:focus{box-shadow:0 0 0 3px #cfe2f3;outline:none}
+.pf-menu-compte{position:fixed;top:64px;right:24px;z-index:1000;width:280px;background:#fff;border:1px solid var(--line);border-radius:14px;box-shadow:0 14px 40px rgba(16,45,73,.18);padding:14px;display:grid;gap:12px}
+.pf-mc-tete{display:flex;gap:11px;align-items:center}.pf-mc-tete b{display:block;color:var(--ink)}.pf-mc-tete small{color:var(--muted)}
+.pf-mc-av{flex:none;width:38px;height:38px;border-radius:50%;background:#e8f1f9;color:var(--nav);display:grid;place-items:center;font-weight:700;font-size:13px}
+.pf-mc-role{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}.pf-mc-role small{color:var(--muted)}
+.pf-mc-lien{border:0;background:none;text-align:left;padding:6px 4px;border-radius:8px;color:var(--ink);cursor:pointer;font:inherit}.pf-mc-lien:hover{background:var(--bg)}
+.pf-mc-sortir{border:1px solid #f0c9c7;background:#fdf3f2;color:#a2312e;border-radius:9px;padding:9px;font:inherit;font-weight:600;cursor:pointer}.pf-mc-sortir:hover{background:#fbe5e3}
+.pf-moi{display:block;width:100%;margin-bottom:8px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:#dce6f0;border-radius:8px;padding:7px 9px;text-align:left;font:inherit;font-size:12px;cursor:pointer}.pf-moi:hover{background:rgba(255,255,255,.14)}
+
+/* rôles et comptes */
+.pf-role{display:inline-block;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}
+.pf-role-admin{background:#efe9fb;color:#5b3aa8}.pf-role-charge{background:#e6f1fb;color:#185f93}.pf-role-lecture{background:#fdf3e3;color:#8a5a12}.pf-role-off{background:#eef1f4;color:#6b7785}
+.pf-cpt-resume{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.pf-cpt-resume>div{border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:flex;justify-content:space-between;align-items:center}.pf-cpt-resume b{font-size:20px;color:var(--ink)}
+.pf-cpt-liste{display:grid;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.pf-cpt-ligne{display:grid;grid-template-columns:38px minmax(180px,1fr) 170px 120px auto;gap:12px;align-items:center;padding:11px 14px;border-top:1px solid var(--line)}.pf-cpt-ligne:first-child{border-top:0}
+.pf-cpt-ligne.off{opacity:.6}.pf-cpt-qui b{display:block}.pf-cpt-qui small{color:var(--muted)}
+.pf-cpt-sel{padding:5px 8px;font-size:13px}.pf-cpt-actions{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}
+.danger-t{color:#a2312e!important}
+.pf-cpt-form{border:1px solid #cfe2f3;background:#f7fbff;border-radius:12px;padding:16px;display:grid;gap:12px}
+.pf-cpt-roles{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.pf-cpt-role{border:1px solid var(--line);background:#fff;border-radius:10px;padding:10px 12px;cursor:pointer;display:grid;gap:3px}.pf-cpt-role small{color:var(--muted)}
+.pf-cpt-role:has(input:checked){border-color:var(--blue);box-shadow:0 0 0 2px #d6e8f6}.pf-cpt-role input{margin:0 0 4px}
+.pf-cpt-mdp{display:flex;gap:8px;align-items:center}.pf-cpt-mdp .field{flex:1}.pf-cpt-mdp code{flex:1;padding:8px 10px;background:#fff;border:1px dashed #9cc3e2;border-radius:8px;font-size:15px;letter-spacing:.5px}
+.pf-cpt-cree{border:1px solid #bfe3cf;background:#f1faf4;border-radius:12px;padding:14px;display:grid;gap:8px}.pf-cpt-cree p{margin:0;color:#2f5f45;font-size:13px}
+.pf-cpt-info{border:1px solid var(--line);background:var(--bg);border-radius:12px;padding:12px 14px;font-size:13.5px}.pf-cpt-groupes{display:flex;flex-wrap:wrap;gap:14px;margin-top:8px}
+@media(max-width:900px){.pf-cpt-ligne{grid-template-columns:38px 1fr}.pf-cpt-resume,.pf-cpt-roles{grid-template-columns:1fr 1fr}}

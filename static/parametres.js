@@ -53,17 +53,17 @@ function pfImportExport(){
 const pfParamV2Avant=pfParametresV2;
 pfParametresV2=function(){
  const o=pfParamOnglet;
- if(o==='regles'||o==='echanges'){pfParamOnglet='entreprise';let h=pfParamV2Avant();pfParamOnglet=o;
+ if(o==='regles'||o==='echanges'||o==='comptes'){pfParamOnglet='entreprise';let h=pfParamV2Avant();pfParamOnglet=o;
   const i=h.indexOf('</div>',h.indexOf('class="pf-tabs"'));const tete=h.slice(0,i).replace('class="on" onclick="pfParamOnglet=\'entreprise\'','class="" onclick="pfParamOnglet=\'entreprise\'');
-  return pfParamOnglets(tete+'</div>')+(o==='regles'?pfRegles():pfImportExport())}
+  return pfParamOnglets(tete+'</div>')+(o==='regles'?pfRegles():o==='comptes'?pfComptesOnglet():pfImportExport())}
  let h=pfParamV2Avant();
- if(o==='systeme')h=h+pfComptesCarte()+(sieMoi.role==='admin'?pfIntegrite():'');
+ if(o==='systeme')h=h+(sieMoi.role==='admin'?pfIntegrite():'');
  if(o==='entreprise')h=h+pfCarte('Identité de SIE','Reportée dans les cadres de réponse des acheteurs et sur les documents produits.','',`<div class="card-body">${pfMemIdentite()}</div>`);
  return pfParamOnglets(h);
 };
 function pfParamOnglets(h){
  const i=h.indexOf('</div>',h.indexOf('class="pf-tabs"'));if(i<0)return h;
- const plus=[['regles','Règles et modèles'],['echanges','Import / export']].map(([k,l])=>`<button class="${pfParamOnglet===k?'on':''}" onclick="pfParamOnglet='${k}';render()">${l}</button>`).join('');
+ const plus=[['regles','Règles et modèles'],['echanges','Import / export'],...(sieMoi.role==='admin'&&sieMoi.mode!=='aucune'?[['comptes','Comptes']]:[])].map(([k,l])=>`<button class="${pfParamOnglet===k?'on':''}" onclick="pfParamOnglet='${k}';render()">${l}</button>`).join('');
  return h.slice(0,i)+plus+h.slice(i);
 }
 PF_VUES.parametres=pfParametresV2;
@@ -88,45 +88,87 @@ function pfIntegrite(){
 }
 
 // ---------------------------------------------------------------------------------------------- personne connectée
-async function pfDeconnexion(){try{await siePersist()}catch(e){}await fetch('/api/auth/deconnexion',{method:'POST'});location.href='/connexion'}
+// Pastille en haut à droite : initiales ; un clic ouvre le menu du compte (nom, rôle, déconnexion).
+const pfInitiales=n=>(n||'').split(/[\s.]+/).filter(Boolean).slice(0,2).map(x=>x[0]).join('').toUpperCase()||'?';
+async function pfDeconnexion(){try{clearTimeout(sieSaveTimer);await siePersist()}catch(e){}await fetch('/api/auth/deconnexion',{method:'POST'});location.href='/connexion'}
+function pfMenuCompte(ev){
+ ev&&ev.stopPropagation();
+ const m=document.getElementById('pf-menu-compte');if(m){m.remove();return}
+ const nom=sieMoi.nom||sieMoi.identifiant;
+ document.body.insertAdjacentHTML('beforeend',`<div id="pf-menu-compte" class="pf-menu-compte" onclick="event.stopPropagation()">
+  <div class="pf-mc-tete"><span class="pf-mc-av">${esc(pfInitiales(nom))}</span><div><b>${esc(nom)}</b><small>${esc(sieMoi.identifiant)}</small></div></div>
+  <div class="pf-mc-role"><span class="pf-role pf-role-${esc(sieMoi.role)}">${esc(sieMoi.libelle_role||'')}</span><small>Session de 10 h</small></div>
+  ${sieMoi.role==='admin'?`<button class="pf-mc-lien" onclick="pfParamOnglet='comptes';go('parametres');document.getElementById('pf-menu-compte')?.remove()">👥 Gérer les comptes</button>`:''}
+  <button class="pf-mc-sortir" onclick="pfDeconnexion()">⏻ Se déconnecter</button></div>`);
+}
+document.addEventListener('click',()=>document.getElementById('pf-menu-compte')?.remove());
+document.addEventListener('keydown',e=>{if(e.key==='Escape')document.getElementById('pf-menu-compte')?.remove()});
 const pfStatutAvantMoi=pfStatut;
 pfStatut=function(){
  pfStatutAvantMoi();
  if(sieMoi.mode==='aucune')return;
  const nom=sieMoi.nom||sieMoi.identifiant||'';
  const av=document.querySelector('.top-right .avatar');
- if(av){av.textContent=nom.split(/\s+/).filter(Boolean).slice(0,2).map(x=>x[0]).join('').toUpperCase()||'?';av.title=nom+' · '+(sieMoi.libelle_role||'');}
+ if(av&&!av.dataset.compte){av.dataset.compte='1';av.classList.add('pf-av-bouton');av.setAttribute('role','button');av.tabIndex=0;
+  av.addEventListener('click',pfMenuCompte);av.addEventListener('keydown',e=>{if(e.key==='Enter')pfMenuCompte(e)})}
+ if(av){av.textContent=pfInitiales(nom);av.title=nom+' · '+(sieMoi.libelle_role||'')+' — cliquer pour le menu du compte'}
  const pill=document.querySelector('.top-right .pill');if(pill&&sieLectureSeule()){pill.textContent='● Lecture seule';pill.title='Votre compte consulte sans modifier'}
  const foot=document.querySelector('.side-foot');
- if(foot&&!foot.querySelector('.pf-moi'))foot.insertAdjacentHTML('afterbegin',`<div class="pf-moi"><b>${esc(nom)}</b><br>${esc(sieMoi.libelle_role||'')}<br><a href="#" onclick="pfDeconnexion();return false">Se déconnecter</a></div><br>`);
+ if(foot&&!foot.querySelector('.pf-moi'))foot.insertAdjacentHTML('afterbegin',`<button class="pf-moi" onclick="pfDeconnexion()" title="Se déconnecter">⏻ ${esc(nom)} · Déconnexion</button>`);
 };
 
 // ---------------------------------------------------------------------------------------------- comptes (administrateurs)
-const pfComptes={donnees:null,charge:false};
+const pfComptes={donnees:null,charge:false,q:'',form:false,cree:null};
 function pfComptesCharger(){pfComptes.charge=true;sieJson('/api/comptes').then(r=>{pfComptes.donnees=r;if(state.view==='parametres')render()}).catch(e=>{pfComptes.donnees={erreur:e.message};render()})}
 async function pfCompteMaj(id,champs,msg){try{pfComptes.donnees=await sieJson('/api/comptes/'+encodeURIComponent(id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(champs)});toast(msg||'Enregistré.');render()}catch(e){alert(e.message)}}
+function pfMdpAleatoire(){const a='abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789',t=new Uint32Array(16);crypto.getRandomValues(t);return [...t].map((x,i)=>(i&&i%4===0?'-':'')+a[x%a.length]).join('')}
+function pfMdpGenerer(){const i=document.getElementById('pf-nc-mdp');if(i){i.value=pfMdpAleatoire();i.type='text';i.select()}}
 async function pfCompteCreer(f){
  const d=Object.fromEntries(new FormData(f));
- try{pfComptes.donnees=await sieJson('/api/comptes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)});f.reset();toast('Compte créé.');render()}catch(e){alert(e.message)}
+ try{pfComptes.donnees=await sieJson('/api/comptes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)});
+  pfComptes.form=false;pfComptes.cree={identifiant:d.identifiant.trim().toLowerCase(),mdp:d.mot_de_passe,role:d.role};render()}catch(e){alert(e.message)}
 }
-function pfCompteMdp(id){const m=prompt('Nouveau mot de passe pour '+id+' (12 caractères minimum) :');if(m)pfCompteMaj(id,{mot_de_passe:m},'Mot de passe changé ; la personne doit se reconnecter.')}
-function pfComptesCarte(){
- if(sieMoi.mode==='aucune')return pfCarte('Comptes','Connexion désactivée sur ce poste (lancement local) : tout le monde a tous les droits.','','');
- if(sieMoi.role!=='admin')return '';
+async function pfCompteMdp(id){
+ const m=pfMdpAleatoire();
+ if(!confirm(`Donner un nouveau mot de passe à ${id} ? Sa session en cours sera fermée.`))return;
+ try{pfComptes.donnees=await sieJson('/api/comptes/'+encodeURIComponent(id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({mot_de_passe:m})});
+  pfComptes.cree={identifiant:id,mdp:m,reinit:true};render()}catch(e){alert(e.message)}
+}
+function pfDepuis(iso){if(!iso)return 'Jamais connecté';const s=(Date.now()-new Date(iso))/1000;
+ if(s<90)return 'À l’instant';if(s<3600)return `Il y a ${Math.round(s/60)} min`;if(s<86400)return `Il y a ${Math.round(s/3600)} h`;if(s<86400*30)return `Il y a ${Math.round(s/86400)} j`;return new Date(iso).toLocaleDateString('fr-FR')}
+function pfComptesOnglet(){
  if(!pfComptes.charge)pfComptesCharger();
  const D=pfComptes.donnees;if(!D)return pfCarte('Comptes','','','<div class="card-body"><p class="muted">Chargement…</p></div>');
  if(D.erreur)return pfCarte('Comptes','','',`<div class="card-body"><p>${esc(D.erreur)}</p></div>`);
- const R=D.roles,loc=D.mode==='locale';
- const ligne=c=>`<tr class="${c.actif?'':'off'}"><td><b>${esc(c.nom||c.identifiant)}</b><div class="pf-sub muted">${esc(c.identifiant)}${c.email?' · '+esc(c.email):''}</div></td>
-  <td>${c.source==='locale'?`<select class="field" onchange="pfCompteMaj('${esc(c.identifiant)}',{role:this.value},'Rôle modifié.')">${Object.entries(R).map(([k,l])=>`<option value="${k}" ${c.role===k?'selected':''}>${esc(l)}</option>`).join('')}</select>`:esc(R[c.role]||c.role)}</td>
-  <td class="small">${c.derniere_connexion?esc(new Date(c.derniere_connexion).toLocaleString('fr-FR')):'—'}</td>
-  <td class="right nowrap">${c.source==='locale'?`<button class="btn sm ghost" onclick="pfCompteMdp('${esc(c.identifiant)}')">Mot de passe</button>`:''}
-   <button class="btn sm ${c.actif?'ghost':''}" onclick="pfCompteMaj('${esc(c.identifiant)}',{actif:${c.actif?'false':'true'}},'${c.actif?'Accès coupé.':'Accès rétabli.'}')">${c.actif?'Couper l’accès':'Rétablir'}</button></td></tr>`;
- const ajout=loc?`<form class="pf-grid4" style="margin-top:14px" onsubmit="event.preventDefault();pfCompteCreer(this)"><label class="pf-f"><span>Identifiant</span><input class="field" name="identifiant" required></label><label class="pf-f"><span>Nom</span><input class="field" name="nom"></label><label class="pf-f"><span>Rôle</span><select class="field" name="role">${Object.entries(R).map(([k,l])=>`<option value="${k}" ${k==='charge'?'selected':''}>${esc(l)}</option>`).join('')}</select></label><label class="pf-f"><span>Mot de passe (12 car. min.)</span><input class="field" name="mot_de_passe" type="password" autocomplete="new-password" required></label><button class="btn sm primary" type="submit">＋ Créer le compte</button></form>`:'';
- return pfCarte('Comptes',loc?'Comptes locaux (essai sans annuaire Windows).':'Comptes Windows : le rôle vient des groupes de l’annuaire (Administrateur, Chargé d’affaires, Lecture seule). « Couper l’accès » retire l’accès à l’outil sans toucher au compte Windows.','',
-  `<div class="card-body"><div class="table-wrap"><table class="pf-table"><thead><tr><th>Personne</th><th>Rôle</th><th>Dernière connexion</th><th></th></tr></thead><tbody>${D.comptes.map(ligne).join('')||'<tr><td colspan="4" class="muted">Aucun compte encore connecté.</td></tr>'}</tbody></table></div>${ajout}</div>`);
+ const R=D.roles,loc=D.mode==='locale',q=pfComptes.q.trim().toLowerCase();
+ const L=D.comptes.filter(c=>!q||(c.nom+' '+c.identifiant+' '+c.email).toLowerCase().includes(q));
+ const n=r=>D.comptes.filter(c=>c.actif&&c.role===r).length;
+ const resume=`<div class="pf-cpt-resume">${Object.entries(R).map(([k,l])=>`<div><b>${n(k)}</b><span class="pf-role pf-role-${k}">${esc(l)}</span></div>`).join('')}<div><b>${D.comptes.filter(c=>!c.actif).length}</b><span class="pf-role pf-role-off">Accès coupé</span></div></div>`;
+ const cree=pfComptes.cree?`<div class="pf-cpt-cree"><b>${pfComptes.cree.reinit?'Nouveau mot de passe':'Compte créé'} : ${esc(pfComptes.cree.identifiant)}</b>
+   <p>Transmettez ce mot de passe à la personne de vive voix ou par un canal sûr (pas par e-mail). Il ne sera plus affiché.</p>
+   <div class="pf-cpt-mdp"><code>${esc(pfComptes.cree.mdp)}</code><button class="btn sm" onclick="navigator.clipboard.writeText(${esc(JSON.stringify(pfComptes.cree.mdp))}).then(()=>toast('Copié.'))">Copier</button><button class="btn sm ghost" onclick="pfComptes.cree=null;render()">C’est noté</button></div></div>`:'';
+ const form=loc&&pfComptes.form?`<form class="pf-cpt-form" onsubmit="event.preventDefault();pfCompteCreer(this)" autocomplete="off">
+   <div class="pf-grid3"><label class="pf-f"><span>Identifiant</span><input class="field" name="identifiant" required placeholder="ex. j.dupont" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}"></label>
+   <label class="pf-f"><span>Nom affiché</span><input class="field" name="nom" placeholder="Jean Dupont"></label>
+   <label class="pf-f"><span>E-mail (facultatif)</span><input class="field" name="email" type="email"></label></div>
+   <span class="pf-f"><span>Rôle</span></span><div class="pf-cpt-roles">${Object.entries(R).map(([k,l])=>`<label class="pf-cpt-role"><input type="radio" name="role" value="${k}" ${k==='charge'?'checked':''}><b>${esc(l)}</b><small>${{admin:'Paramètres, comptes, suppressions, sauvegardes',charge:'Prépare les réponses : DCE, chiffrage, mémoire, dossier',lecture:'Consulte tout, ne modifie rien'}[k]}</small></label>`).join('')}</div>
+   <label class="pf-f"><span>Mot de passe (12 caractères minimum)</span><div class="pf-cpt-mdp"><input class="field" id="pf-nc-mdp" name="mot_de_passe" type="password" minlength="12" required autocomplete="new-password"><button type="button" class="btn sm" onclick="pfMdpGenerer()">Générer</button></div></label>
+   <div class="pf-row-end"><button type="button" class="btn sm ghost" onclick="pfComptes.form=false;render()">Annuler</button><button class="btn sm primary" type="submit">Créer le compte</button></div></form>`:'';
+ const info=loc?'':`<div class="pf-cpt-info"><b>Comptes Windows.</b> Pour donner accès à quelqu’un, ajoutez-le dans l’annuaire à l’un de ces groupes ; il apparaît ici à sa première connexion.
+   <div class="pf-cpt-groupes">${Object.entries(R).map(([k,l])=>`<span><span class="pf-role pf-role-${k}">${esc(l)}</span> <code>${esc(D.groupes[k])}</code></span>`).join('')}</div></div>`;
+ const ligne=c=>{const moi=c.identifiant===D.moi;return `<div class="pf-cpt-ligne ${c.actif?'':'off'}">
+   <span class="pf-mc-av">${esc(pfInitiales(c.nom||c.identifiant))}</span>
+   <div class="pf-cpt-qui"><b>${esc(c.nom||c.identifiant)}${moi?' <span class="muted">(vous)</span>':''}</b><small>${esc(c.identifiant)}${c.email?' · '+esc(c.email):''} · ${c.source==='locale'?'compte local':'compte Windows'}</small></div>
+   <div>${c.source==='locale'&&!moi?`<select class="field pf-cpt-sel" onchange="pfCompteMaj('${esc(c.identifiant)}',{role:this.value},'Rôle modifié.')">${Object.entries(R).map(([k,l])=>`<option value="${k}" ${c.role===k?'selected':''}>${esc(l)}</option>`).join('')}</select>`:`<span class="pf-role pf-role-${esc(c.role)}">${esc(R[c.role]||c.role)}</span>`}</div>
+   <small class="muted pf-cpt-date" title="${esc(c.derniere_connexion||'')}">${c.actif?esc(pfDepuis(c.derniere_connexion)):'<span class="pf-role pf-role-off">Accès coupé</span>'}</small>
+   <div class="pf-cpt-actions">${c.source==='locale'?`<button class="btn sm ghost" onclick="pfCompteMdp('${esc(c.identifiant)}')">Nouveau mot de passe</button>`:''}
+    ${moi?'':`<button class="btn sm ${c.actif?'ghost danger-t':''}" onclick="pfCompteMaj('${esc(c.identifiant)}',{actif:${c.actif?'false':'true'}},'${c.actif?'Accès coupé : la personne est déconnectée.':'Accès rétabli.'}')">${c.actif?'Couper l’accès':'Rétablir'}</button>`}</div></div>`};
+ return pfCarte('Comptes',loc?'Comptes locaux (essai sans annuaire Windows). Sur le serveur de SIE, les comptes viendront de Windows.':'Personnes qui ont accès à l’outil. « Couper l’accès » retire l’accès à l’outil sans toucher au compte Windows.',
+  loc&&!pfComptes.form?`<button class="btn primary sm" onclick="pfComptes.form=true;pfComptes.cree=null;render()">＋ Nouveau compte</button>`:'',
+  `<div class="card-body pf-grid1">${resume}${cree}${form}${info}
+   <input class="field" data-k="cpt-q" placeholder="Rechercher un nom, un identifiant…" value="${pfAttr(pfComptes.q)}" oninput="pfComptes.q=this.value;render()">
+   <div class="pf-cpt-liste">${L.map(ligne).join('')||'<p class="muted">Aucun compte.</p>'}</div></div>`);
 }
-
 // ---------------------------------------------------------------------------------------------- écrans en lecture seule
 // Le serveur refuse toute modification d'un compte « Lecture seule » ; ici, l'écran le montre : champs grisés,
 // boutons d'action désactivés. Restent actifs : navigation, onglets, recherche, filtres, tris, exports et téléchargements.

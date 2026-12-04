@@ -769,7 +769,9 @@ def moi(request: Request):
 def comptes_liste():
     with db() as cx:
         rows = cx.execute('SELECT identifiant, nom, email, role, source, actif, cree, derniere_connexion FROM comptes ORDER BY nom, identifiant').fetchall()
-    return {'mode': MODE_AUTH, 'roles': auth.ROLES, 'comptes': [dict(r) for r in rows]}
+    groupes = {r: os.environ.get(f'SIE_GROUPE_{k}', d) for r, k, d in (('admin', 'ADMIN', 'SIE-Tender-Admin'),
+               ('charge', 'CHARGE', 'SIE-Tender-Charge'), ('lecture', 'LECTURE', 'SIE-Tender-Lecture'))}
+    return {'mode': MODE_AUTH, 'roles': auth.ROLES, 'groupes': groupes, 'moi': auteur(), 'comptes': [dict(r) for r in rows]}
 
 
 @app.post('/api/comptes')
