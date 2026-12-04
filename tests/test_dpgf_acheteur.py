@@ -131,3 +131,22 @@ def test_entetes_variantes_quant_pu(tmp_path):
     f = tmp_path / 'cdpgf.xlsx'; wb.save(f)
     st = D.lire(f)
     assert st['colonnes']['qte'] == 'C' and st['colonnes']['pu'] == 'D'
+
+
+def test_entete_sur_deux_lignes_et_designation_decalee(tmp_path):
+    # Modèle CAVP : « Désignation des ouvrages | U | Offre Entreprise » puis « Qté | PU € HT | Montant »,
+    # numéro sans en-tête en colonne A, sous-articles décalés d'une colonne
+    from openpyxl import Workbook
+    wb = Workbook(); ws = wb.active; ws.title = 'Electricité'
+    ws.append([None, 'Désignation des ouvrages', None, 'U', 'Offre Entreprise'])
+    ws.append([None, None, None, None, 'Qté', 'PU € HT', 'Montant en € HT'])
+    ws.append(['Electricité courants forts'])
+    ws.append(['3.1', 'Curage', None, 'u'])
+    ws.append(['3.4', 'Poste haute tension'])
+    ws.append([None, None, 'Cellules HTA', 'u'])
+    ws.append([None, None, 'Transformateur sec', 'u'])
+    f = tmp_path / 'dpgf.xlsx'; wb.save(f)
+    s = D.lire(f)
+    postes = [(l['numero'], l['designation']) for l in s['lignes'] if l['type'] == 'poste']
+    assert s['entete'] == 2 and postes == [('3.1', 'Curage'), ('', 'Cellules HTA'), ('', 'Transformateur sec')]
+    assert any(l['type'] == 'titre' and l['designation'] == 'Poste haute tension' for l in s['lignes'])

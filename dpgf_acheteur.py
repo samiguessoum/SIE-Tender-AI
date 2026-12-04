@@ -84,20 +84,33 @@ ENTETES = {
 }
 
 
+def _roles(vals, roles=None):
+    roles = dict(roles or {})
+    pris = set(roles.values())
+    for c, v in enumerate(vals, 1):
+        if v is None or c in pris:
+            continue
+        t = _cle(v)
+        for role, motif in ENTETES.items():
+            if role not in roles and re.search(motif, t):
+                roles[role] = c
+                break
+    return roles
+
+
 def _trouver_entete(lignes):
-    """lignes : liste de (numéro de ligne Excel, [valeurs]). Renvoie (ligne d'en-tête, {rôle: colonne})."""
-    for r, vals in lignes[:60]:
-        roles = {}
-        for c, v in enumerate(vals, 1):
-            if v is None:
-                continue
-            t = _cle(v)
-            for role, motif in ENTETES.items():
-                if role not in roles and re.search(motif, t):
-                    roles[role] = c
-                    break
-        if {'designation', 'unite', 'qte', 'pu'} <= roles.keys():
+    """lignes : liste de (numéro de ligne Excel, [valeurs]). Renvoie (dernière ligne d'en-tête, {rôle: colonne}).
+    L'en-tête peut tenir sur deux lignes (« Désignation | U | Offre entreprise » puis « Qté | PU € HT | Montant »)."""
+    requis = {'designation', 'unite', 'qte', 'pu'}
+    for k, (r, vals) in enumerate(lignes[:60]):
+        roles = _roles(vals)
+        if requis <= roles.keys():
             return r, roles
+        if len(roles) >= 2 and k + 1 < len(lignes):
+            r2, vals2 = lignes[k + 1]
+            deux = _roles(vals2, roles)
+            if requis <= deux.keys():
+                return r2, deux
     return None, None
 
 
@@ -124,12 +137,32 @@ def lire(chemin: str | Path) -> dict:
     if not feuille:
         raise ValueError("Aucune feuille de prix reconnue (en-têtes Désignation / Unité / Quantité / PU introuvables).")
 
+    # La désignation peut s'étaler sur les colonnes suivantes sans en-tête (sous-articles décalés d'une colonne)
+    autres = sorted(c for k, c in roles.items() if k != 'designation')
+    c_des = roles['designation']
+    fin_des = min([c for c in autres if c > c_des], default=c_des + 1)
+    cols_des = list(range(c_des, fin_des))
+
     def val(i, role, source='f'):
         c = roles.get(role)
         if not c:
             return None
         tab = brut[i - 1][1] if source == 'f' else (cache[i - 1] if i - 1 < len(cache) else [])
+        if role == 'designation' and len(cols_des) > 1:
+            for cc in cols_des:
+                if cc - 1 < len(tab) and tab[cc - 1] not in (None, ''):
+                    return tab[cc - 1]
+            return None
         return tab[c - 1] if c - 1 < len(tab) else None
+
+    def numero_gauche(i):
+        # numéro d'article dans la colonne à gauche de la désignation, sans en-tête (« 3.1 | Curage »)
+        if 'numero' in roles or c_des < 2:
+            return ''
+        tab = brut[i - 1][1]
+        v = tab[c_des - 2] if c_des - 2 < len(tab) else None
+        v = '' if v is None else str(v).strip()
+        return v if re.fullmatch(r'\d+(?:\.\d+)*\.?|[A-Z]\d*(?:\.\d+)*', v) else ''
 
     derniere = max((r for r, vals in brut if any(v not in (None, '') for v in vals[:max(roles.values())])), default=entete)
     lignes = []
@@ -137,6 +170,7 @@ def lire(chemin: str | Path) -> dict:
         num, des_f, unite = val(r, 'numero'), val(r, 'designation'), val(r, 'unite')
         des = val(r, 'designation', 'v') if isinstance(des_f, str) and des_f.startswith('=') else des_f
         num = '' if num is None else str(num).strip()
+        num = num or numero_gauche(r)
         unite = '' if unite is None else str(unite).strip()
         des = '' if des is None else str(des).replace('\xa0', ' ').strip()
         if not num and 'numero' not in roles:   # numéro collé dans la désignation : « 1.1    Consignation… »
