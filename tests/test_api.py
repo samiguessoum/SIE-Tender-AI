@@ -422,3 +422,20 @@ def test_devis_fournisseurs_import_comparatif_et_prix_retenu(client):
     client.delete(f"/api/devis/AO11/{dvs[0]['id']}")
     a=next(a for a in client.get('/api/chiffrage/AO11').json()['articles'] if a['id']==ids[0])
     assert a['prix_fournisseur'] is None and a['prix_ligne'] is None
+
+
+def test_dpgf_reprend_le_chiffrage_et_garde_les_saisies_manuelles(client):
+    doc=client.get('/api/dpgf/AO11').json()['fichiers'][0]['id']
+    a=next(a for a in client.get('/api/chiffrage/AO11').json()['articles'] if a['designation']=='Downlight LED 10 W')
+    client.patch(f"/api/chiffrage/AO11/articles/{a['id']}",json={'prix_fournisseur':10,'heures':None,'qte_sie':20})
+    v=client.get(f'/api/dpgf/AO11/{doc}').json()
+    row=str(a['source_row'])
+    assert v['saisies'][row]['pu']==12 and v['saisies'][row]['qte']==20 and v['saisies'][row]['origine_pu']=='chiffrage'   # 10 × (1 + 20 %)
+    assert v['chiffrage'][row]['article_id']==a['id']
+    # négociation : PU forcé à la main, la quantité reste celle du chiffrage
+    v=client.put(f'/api/dpgf/AO11/{doc}/saisies',json={'saisies':[{'ligne':int(row),'pu':11.5,'origine_pu':'Saisie manuelle'}]}).json()
+    assert v['saisies'][row]['pu']==11.5 and v['saisies'][row]['origine_pu']=='Saisie manuelle' and v['saisies'][row]['qte']==20
+    client.patch(f"/api/chiffrage/AO11/articles/{a['id']}",json={'prix_fournisseur':20})
+    assert client.get(f'/api/dpgf/AO11/{doc}').json()['saisies'][row]['pu']==11.5                     # la saisie manuelle prime
+    v=client.put(f'/api/dpgf/AO11/{doc}/saisies',json={'saisies':[{'ligne':int(row),'pu':None}]}).json()
+    assert v['saisies'][row]['pu']==24 and v['controles']['montants'][row]==480                       # retour au chiffrage

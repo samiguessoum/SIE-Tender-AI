@@ -877,11 +877,46 @@ def _dpgf_structure(row):
         raise HTTPException(422, f'Classeur illisible : {exc}')
 
 
-def _dpgf_saisies(consultation, doc_id):
+def _dpgf_manuelles(consultation, doc_id):
+    # Valeurs saisies à la main dans la DPGF (elles priment sur le chiffrage)
     with db() as cx:
         rows = cx.execute('SELECT * FROM dpgf_saisies WHERE consultation=? AND doc_id=?', (consultation, doc_id)).fetchall()
     return {r['ligne']: {'qte': r['qte'], 'pu': r['pu'], 'origine_qte': r['origine_qte'], 'origine_pu': r['origine_pu'],
                          'updated': r['updated']} for r in rows}
+
+
+def _dpgf_chiffrage(consultation, doc_id):
+    # Valeurs par défaut de chaque poste : quantité (Qté SIE, sinon DCE) et PU de vente calculés au chiffrage
+    params = chiffrage.parametres_effectifs(_param_globaux(), _param_dossier(consultation))
+    with db() as cx:
+        arts = [dict(r) for r in cx.execute('SELECT * FROM articles WHERE consultation=? AND source_doc=?', (consultation, doc_id)).fetchall()]
+    sortie = {}
+    for a in arts:
+        if a['source_row'] is None:
+            continue
+        c = chiffrage.calculer(a, params)
+        sortie[a['source_row']] = {'article_id': a['id'], 'qte': c['quantite'], 'pu': None if c['pu_vente'] is None else round(c['pu_vente'], 2),
+                                   'manque': c['manque'], 'fournisseur': a['fournisseur']}
+    return sortie
+
+
+def _dpgf_saisies(consultation, doc_id):
+    """Valeurs effectives de la DPGF : le chiffrage par défaut, la saisie manuelle quand il y en a une (champ par champ)."""
+    defaut, manuel = _dpgf_chiffrage(consultation, doc_id), _dpgf_manuelles(consultation, doc_id)
+    sortie = {}
+    for r in set(defaut) | set(manuel):
+        d, m = defaut.get(r) or {}, manuel.get(r) or {}
+        e = {}
+        for k in ('qte', 'pu'):
+            if m.get(k) is not None:
+                e[k], e['origine_' + k] = m[k], m.get('origine_' + k) or 'Saisie manuelle'
+            elif d.get(k) is not None:
+                e[k], e['origine_' + k] = d[k], 'chiffrage'
+            else:
+                e[k], e['origine_' + k] = None, ''
+        if e['qte'] is not None or e['pu'] is not None:
+            sortie[r] = e
+    return sortie
 
 
 def _dpgf_vue(consultation, row):
@@ -891,7 +926,9 @@ def _dpgf_vue(consultation, row):
     controles['montants'] = {str(k): v for k, v in controles['montants'].items()}
     controles['totaux'] = {str(k): v for k, v in controles['totaux'].items()}
     return {'document': row_public(row), 'lot': analyse_dce.detecter_lot(row['relpath']), 'structure': structure,
-            'saisies': {str(k): v for k, v in saisies.items()}, 'controles': controles}
+            'saisies': {str(k): v for k, v in saisies.items()},
+            'chiffrage': {str(k): v for k, v in _dpgf_chiffrage(consultation, row['id']).items()},
+            'manuel': {str(k): v for k, v in _dpgf_manuelles(consultation, row['id']).items()}, 'controles': controles}
 
 
 # ---------------------------------------------------------------------------------------------- chiffrage
@@ -1588,7 +1625,7 @@ async def dpgf_enregistrer(consultation: str, doc_id: str, request: Request):
             ligne = int(it.get('ligne', 0))
             if ligne not in chiffrables:
                 raise HTTPException(400, f'La ligne {ligne} n’est pas un poste chiffrable de la DPGF')
-            old = cx.execute('SELECT * FROM dpgf_saisies WHERE consultation=? AND doc_id=? AND ligne=?', (consultation, doc_id, ligne)).fetchone()
+            old = cx.execute('SELECT * FROM dpgf_saisies WHERE consultation=? AND doc_id=? AND ligne=?', (consultation, doc_id, ligne)).fetchone()  # saisie manuelle
             q = it['qte'] if 'qte' in it else (old['qte'] if old else None)
             p = it['pu'] if 'pu' in it else (old['pu'] if old else None)
             for v in (q, p):

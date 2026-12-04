@@ -263,3 +263,7 @@ tr.pf-incomplet .pf-des div{color:#3d4a60}
 .pf-offre:hover{border-color:#1f4e8c}.pf-offre.min{background:#e8f6ee;border-color:#7cc49a}
 .pf-offre.on{background:#1f4e8c;border-color:#1f4e8c;color:#fff;font-weight:600}
 .pf-prix-comp{max-height:640px;overflow:auto}.pf-prix-comp thead th{position:sticky;top:0;background:#fff;z-index:1}
+/* DPGF */
+.pf-dp-cell{display:flex;align-items:center;gap:4px}.pf-dp-man{background:#fff7d6!important;border-color:#e0b84a!important}
+.pf-dp-tot td{background:#f4f7fb;font-weight:600}.pf-dp-tot.fin td{background:#1f4e8c;color:#fff}
+.pf-dp .pf-cell{width:96px}
