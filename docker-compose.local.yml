@@ -1,0 +1,10 @@
+# Essai sur un poste de développement uniquement (jamais sur le serveur de SIE).
+# Ouvre aussi l'application en HTTP simple sur http://localhost:8080, accessible
+# seulement depuis cette machine (127.0.0.1), pour les navigateurs qui ne font pas
+# confiance au certificat local de Caddy.
+# Activation : ajouter dans .env la ligne
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.local.yml
+services:
+  app:
+    ports:
+      - "127.0.0.1:8080:8000"
