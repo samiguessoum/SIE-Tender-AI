@@ -155,10 +155,14 @@ def test_decisions_historisees(serveur):
 
 def test_migration_depuis_l_ancien_etat(serveur):
     with serveur.db() as cx:
-        cx.execute("INSERT INTO app_state(id,payload,updated) VALUES(1,?,'2026') ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
-                   (json.dumps(_etat_type()),))
+        cx.execute('CREATE TABLE IF NOT EXISTS app_state (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updated TEXT NOT NULL)')
+        cx.execute("INSERT INTO app_state(id,payload,updated) VALUES(1,?,'2026')", (json.dumps(_etat_type()),))
     serveur._migrer_app_state()
     assert etat.canon(_get(serveur)[0]) == etat.canon(_etat_type())
+    with serveur.db() as cx:
+        assert not cx.colonnes('app_state')                                  # ancienne table retirée…
+        h = cx.execute('SELECT payload FROM app_state_historique ORDER BY id DESC LIMIT 1').fetchone()
+        assert json.loads(h['payload']) == _etat_type()                     # … après archivage dans l'historique
 
 
 @pytest.mark.parametrize('ref', [

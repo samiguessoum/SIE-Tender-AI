@@ -81,7 +81,6 @@ _relever_limite_fichiers()
 
 def setup():
     with db() as cx:
-        cx.execute('CREATE TABLE IF NOT EXISTS app_state (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updated TEXT NOT NULL)')
         cx.execute('CREATE TABLE IF NOT EXISTS app_state_historique (id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL, updated TEXT NOT NULL)')
         cx.execute('''CREATE TABLE IF NOT EXISTS documents (
             id TEXT PRIMARY KEY, consultation TEXT NOT NULL, category TEXT NOT NULL,
@@ -555,17 +554,26 @@ def _relier_fournisseurs(cx):
             cx.execute('UPDATE devis SET fournisseur_id=? WHERE id=?', (fid, r['id']))
 
 
+def _absorber_ancien_etat(cx, payload, updated):
+    """Ancien format (tout l'état dans une ligne) : réparti dans les tables si la base est encore vide, et gardé
+    dans l'historique des versions (restaurable depuis Paramètres) ; rien n'est perdu."""
+    if not (cx.execute('SELECT 1 FROM etat_global LIMIT 1').fetchone() or cx.execute('SELECT 1 FROM consultations LIMIT 1').fetchone()):
+        _etat_enregistrer(cx, json.loads(payload), None, confirme=True, historiser=False)
+    cx.execute('INSERT INTO app_state_historique(payload,updated) VALUES(?,?)', (payload, updated or timestamp()))
+
+
 def _migrer_app_state():
     """Mise à jour de la structure, sans rien perdre :
-    - première ouverture : l'ancien état d'un bloc (app_state) est réparti dans les tables (la ligne app_state reste,
-      copie figée plus utilisée) ;
+    - ancienne table app_state (tout l'état en une ligne) : répartie dans les tables, archivée dans l'historique,
+      puis supprimée ;
     - fournisseurs, équipe et visites encore rangés dans les référentiels : ils passent dans leurs tables ;
     - demandes de prix et devis reliés à la fiche de leur fournisseur."""
     with LOCK, db() as cx:
-        if not (cx.execute('SELECT 1 FROM etat_global LIMIT 1').fetchone() or cx.execute('SELECT 1 FROM consultations LIMIT 1').fetchone()):
-            row = cx.execute('SELECT payload FROM app_state WHERE id=1').fetchone()
+        if cx.colonnes('app_state'):
+            row = cx.execute('SELECT payload, updated FROM app_state WHERE id=1').fetchone()
             if row:
-                _etat_enregistrer(cx, json.loads(row['payload']), None, confirme=True, historiser=False)
+                _absorber_ancien_etat(cx, row['payload'], row['updated'])
+            cx.execute('DROP TABLE app_state')
         ref = cx.execute("SELECT contenu FROM etat_global WHERE cle='referentiels'").fetchone()
         if ref and etat_app.decomposer_listes(json.loads(ref['contenu']))[0]:
             _etat_enregistrer(cx, _etat_charger(cx)[0], None, confirme=True, historiser=False)

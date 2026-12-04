@@ -62,6 +62,13 @@ with bdd.connexion(None) as cx:
         total += len(lignes)
         print(f'  {t} : {len(lignes)} ligne(s)')
     cx.execute('SET session_replication_role = DEFAULT')
+    # Base SQLite à l'ancien format (état d'un bloc dans app_state) : l'application le répartit dans ses tables
+    if 'app_state' in tables:
+        ancien = src.execute('SELECT payload, updated FROM app_state WHERE id=1').fetchone()
+        if ancien:
+            server._absorber_ancien_etat(cx, ancien['payload'], ancien['updated'])
+            print('  app_state : réparti dans consultations, lots, fournisseurs… et archivé dans l’historique')
+    server._relier_fournisseurs(cx)
     n1 = cx.execute('DELETE FROM demandes_lignes WHERE article_id NOT IN (SELECT id FROM articles) OR demande_id NOT IN (SELECT id FROM demandes_prix)').rowcount
     n2 = cx.execute('UPDATE devis_lignes SET article_id = NULL WHERE article_id IS NOT NULL AND article_id NOT IN (SELECT id FROM articles)').rowcount
     n3 = cx.execute('DELETE FROM devis_lignes WHERE devis_id NOT IN (SELECT id FROM devis)').rowcount
