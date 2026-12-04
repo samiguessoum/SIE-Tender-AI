@@ -2083,6 +2083,81 @@ def dpgf_export(consultation: str, doc_id: str):
 
 
 
+# ---------------------------------------------------------------------------- Pièces produites par l'outil (dossier à déposer)
+def _lots_retenus(consultation):
+    code = lambda l: re.sub(r'^0+(?=\d)', '', str(l.get('code') or re.sub(r'^\D+', '', str(l.get('numero') or ''))))
+    lots = [code(l) for l in (_lots_fiche(consultation).get('lots') or []) if l.get('retenu')]
+    if not lots:
+        with db() as cx:
+            lots = sorted({r[0] for r in cx.execute('SELECT DISTINCT lot FROM articles WHERE consultation=? UNION SELECT lot FROM memoire_sections WHERE consultation=? '
+                                                    'UNION SELECT lot FROM planning_taches WHERE consultation=?', (consultation,) * 3)})
+    return lots
+
+
+def _pieces_generees(consultation):
+    """DPGF remplie, cadre de réponse rempli, mémoire et planning de chaque lot retenu, avec leur état."""
+    pieces, cadres_vus = [], set()
+    c = quote(consultation)
+    for lot in _lots_retenus(consultation):
+        q = quote(lot)
+        with db() as cx:
+            src = cx.execute('SELECT source_doc, COUNT(*) n FROM articles WHERE consultation=? AND lot=? AND source_doc IS NOT NULL GROUP BY source_doc ORDER BY n DESC',
+                             (consultation, lot)).fetchone()
+        docs = [f for f in dpgf_fichiers(consultation)['fichiers'] if f['category'] == 'dce' and str(f['lot'] or '') == lot]
+        doc = next((f for f in docs if src and f['id'] == src['source_doc']), docs[0] if docs else None)
+        if doc:
+            try:
+                ctrl = dpgf_acheteur.calculer(_dpgf_structure(_dpgf_doc(consultation, doc['id'])), _dpgf_saisies(consultation, doc['id']))
+                pieces.append({'type': 'dpgf', 'lot': lot, 'nom': Path(doc['filename']).stem + '_SIE' + Path(doc['filename']).suffix,
+                               'pret': bool(ctrl['pret']), 'detail': f"{ctrl['postes_complets']}/{ctrl['postes']} postes complets — total {ctrl['total_general']:,.2f} € HT".replace(',', ' '),
+                               'url': f'/api/dpgf/{c}/{doc["id"]}/export', 'etape': 'dpgf', 'doc_id': doc['id']})
+            except Exception as exc:
+                pieces.append({'type': 'dpgf', 'lot': lot, 'nom': doc['filename'], 'pret': False, 'detail': f'DPGF illisible : {exc}', 'url': '', 'etape': 'dpgf'})
+        cad = _cadre_doc(consultation, lot)
+        if cad and cad['id'] not in cadres_vus:
+            cadres_vus.add(cad['id'])
+            info = memoire_cadre(consultation, lot)
+            feuilles = [r for r in info['rubriques'] if not r['prix'] and not any(x['code'].startswith(r['code'] + '.') for x in info['rubriques'])]
+            faits = sum(1 for r in feuilles if r['section'] and r['section']['mots'])
+            pieces.append({'type': 'cadre', 'lot': lot, 'nom': Path(cad['filename']).stem + ' - SIE.docx', 'pret': faits == len(feuilles) and not info['identite_vide'][:1],
+                           'detail': f'{faits}/{len(feuilles)} points notés rédigés' + (f" — identité SIE incomplète" if info['identite_vide'] else ''),
+                           'url': f'/api/memoire/{c}/cadre.docx?lot={q}', 'etape': 'memoire'})
+        m = _memoire(consultation, lot)
+        if m['sections']:
+            st = (m['memoire'] or {}).get('statut') or 'Brouillon'
+            pieces.append({'type': 'memoire', 'lot': lot, 'nom': f'Memoire_technique_SIE_{consultation}' + (f'_lot{lot}' if lot else '') + '.docx',
+                           'pret': st == 'Validé par SIE', 'detail': f"{st} — ≈ {m['pages_estimees']} page(s)" + (f" / {m['pages_max']} max" if m['pages_max'] else ''),
+                           'url': f'/api/memoire/{c}/export.docx?lot={q}', 'etape': 'memoire'})
+        pl = _planning(consultation, lot)
+        if pl['taches']:
+            pieces.append({'type': 'planning', 'lot': lot, 'nom': f'Planning_SIE_{consultation}' + (f'_lot{lot}' if lot else '') + '.xlsx',
+                           'pret': bool((pl['planning'] or {}).get('valide')), 'detail': f"{len(pl['taches'])} tâches — " + ('validé' if (pl['planning'] or {}).get('valide') else 'à valider'),
+                           'url': f'/api/planning/{c}/export.xlsx?lot={q}', 'etape': 'planning'})
+    return pieces
+
+
+def _octets_piece(consultation, p):
+    if p['type'] == 'dpgf':
+        row = _dpgf_doc(consultation, p['doc_id'])
+        sortie = TEMP / (uuid.uuid4().hex + Path(row['filename']).suffix)
+        try:
+            dpgf_acheteur.generer(row['storepath'], sortie, _dpgf_structure(row), _dpgf_saisies(consultation, p['doc_id']))
+            return sortie.read_bytes()
+        finally:
+            sortie.unlink(missing_ok=True)
+    if p['type'] == 'cadre':
+        return memoire_cadre_rempli(consultation, p['lot']).body
+    if p['type'] == 'memoire':
+        return memoire_export(consultation, p['lot']).body
+    return planning_export(consultation, p['lot']).body
+
+
+@app.get('/api/dossier/{consultation}/pieces')
+def dossier_pieces(consultation: str):
+    safe_id(consultation)
+    return {'pieces': _pieces_generees(consultation), 'lots': _lots_retenus(consultation)}
+
+
 # ---------------------------------------------------------------------------- Contrôle final (sprint S5)
 CATEGORIES_DEPOT = ('reponse', 'memoire', 'autre')
 
@@ -2100,6 +2175,9 @@ def _controle(consultation):
                  for r in cx.execute('SELECT * FROM controle_derogations WHERE consultation=?', (consultation,)).fetchall()}
     analyse = analyse_dce.appliquer_champs(json.loads(an['resultat']), _champs(consultation)) if an else None
     deposes = [d for d in docs if d['category'] in CATEGORIES_DEPOT]
+    # pièces produites par l'outil : incluses dans l'export du dossier à déposer
+    deposes += [{'relpath': 'Pieces produites par SIE Tender/' + p['nom'], 'filename': p['nom'], 'size': 1, 'category': 'genere',
+                 'document_type': p['type']} for p in _pieces_generees(consultation) if p.get('url')]
     dpgf = []
     for d in docs:
         if not d['filename'].lower().endswith(DPGF_EXT) or analyse_dce.classer(d['relpath']) != 'DPGF':
@@ -2360,56 +2438,66 @@ def export_dpgf(consultation: str):
 
 
 @app.get('/api/export/{consultation}/dossier.zip')
-def export_case(consultation: str):
+def export_case(consultation: str, complet: int = 0):
+    """Dossier à déposer : pièces produites par l'outil (DPGF, cadre, mémoire, planning) + pièces de réponse importées.
+    Avec complet=1, ajoute le dossier de travail interne (devis fournisseurs, métrés). Le DCE de l'acheteur n'est pas recopié."""
     safe_id(consultation)
-    snapshot=get_state() or {}
     with db() as cx:
-        docs=cx.execute('SELECT * FROM documents WHERE consultation=? ORDER BY created',(consultation,)).fetchall()
-    active=(snapshot.get('sieContexts',{}).get(consultation) or {})
-    state=snapshot.get('state',{})
-    memo=snapshot.get('sieMemoStore',{})
-    fic=(snapshot.get('fiches',{}) or {}).get(consultation,{})
-    lines=active.get('lines') or state.get('lines') or []
-    checks=active.get('docs') or state.get('docs') or []
-    missing=[d.get('name','') for d in checks if d.get('required')=='Obligatoire' and not (d.get('received') and d.get('validated'))]
+        docs = [dict(r) for r in cx.execute('SELECT * FROM documents WHERE consultation=? ORDER BY relpath', (consultation,)).fetchall()]
     try:
-        controle=_controle(consultation)
+        controle = _controle(consultation)
     except Exception as exc:
-        controle={'verdict':'erreur','libelle':f'Contrôle impossible : {exc}','points':[]}
-    archive=TEMP / (uuid.uuid4().hex+'.zip')
-    with zipfile.ZipFile(archive,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=5) as z:
-        header=f'SIE Tender Intelligence — dossier de travail {consultation}\n'
-        header+=f'Exporté le {timestamp()} (UTC)\n\n'
-        header+='CE DOSSIER N’EST PAS UNE OFFRE VÉRIFIÉE, SIGNÉE OU DÉPOSÉE.\nTous les éléments doivent être relus et validés par SIE.\n\n'
-        header+=('Points de contrôle obligatoires non entièrement validés :\n'+'\n'.join('- '+v for v in missing)) if missing else 'Liste de complétude : contrôler tous les éléments avant tout dépôt.'
-        bloquants=[p for p in controle.get('points',[]) if p.get('niveau')=='bloquant']
-        header+='\n\nCONTRÔLE FINAL : '+controle.get('libelle','')+'\n'
-        header+=''.join(f"- [BLOQUANT] {p['titre']} : {p['detail']}\n" for p in bloquants)
-        header+=''.join(f"- [DÉROGATION] {p['titre']} : {p['derogation']['justification']} ({p['derogation'].get('auteur') or 'auteur non renseigné'})\n"
-                        for p in controle.get('points',[]) if p.get('derogation'))
-        z.writestr('00_A_LIRE_AVANT_DEPOT.txt',header)
-        z.writestr('Suivi/controle_final.json',json.dumps(controle,ensure_ascii=False,indent=2))
-        z.writestr('Suivi/fiche_renseignement.json',json.dumps(fic,ensure_ascii=False,indent=2))
-        z.writestr('Suivi/controle_pieces.json',json.dumps(checks,ensure_ascii=False,indent=2))
-        z.writestr('Suivi/alertes.json',json.dumps(active.get('alerts') or snapshot.get('sieAlerts',[]),ensure_ascii=False,indent=2))
-        z.writestr('Suivi/decomptes.json',json.dumps((snapshot.get('metresStore',{}) or {}).get(consultation,[]),ensure_ascii=False,indent=2))
-        z.writestr('Suivi/brouillons_memoire.json',json.dumps({k:v for k,v in memo.items() if k.startswith(consultation+'::')},ensure_ascii=False,indent=2))
-        csvfile=io.StringIO();writer=csv.writer(csvfile,delimiter=';');writer.writerow(['Code','Désignation','Unité','Quantité','PU HT','Montant HT'])
-        for l in lines:
-            qty,pu=l.get('qty'),l.get('price')
-            writer.writerow([l.get('id',''),l.get('name',''),l.get('unit',''),qty if qty is not None else '',pu if pu is not None else '',round(float(qty)*float(pu),2) if qty is not None and pu is not None else ''])
-        z.writestr('Offre/DPGF_postes_travail.csv','\ufeff'+csvfile.getvalue())
-        z.writestr('Offre/SIE_DPGF_PROVISOIRE.xlsx',workbook_for_case(consultation,snapshot))
-        category_folder={'dce':'DCE_original','reponse':'Offre/Pieces_reponse','devis':'Chiffrage/Devis_fournisseurs','memoire':'Offre/Memoires','metres':'Chiffrage/Metres','autre':'Annexes'}
+        controle = {'verdict': 'erreur', 'libelle': f'Contrôle impossible : {exc}', 'points': []}
+    pieces = _pieces_generees(consultation)
+    etat = get_state() or {}
+    validations = ((etat.get('sieContexts') or {}).get(consultation) or {}).get('validations') or {}
+    archive = TEMP / (uuid.uuid4().hex + '.zip')
+    noms, erreurs = set(), []
+
+    def nom_libre(chemin):
+        base, k = chemin, 2
+        while chemin.lower() in noms:
+            p = Path(base)
+            chemin, k = str(p.with_name(f'{p.stem} ({k}){p.suffix}')), k + 1
+        noms.add(chemin.lower())
+        return chemin
+
+    with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=5) as z:
+        for p in pieces:
+            if not p.get('url'):
+                continue
+            try:
+                z.writestr(nom_libre('1_A_DEPOSER/' + p['nom']), _octets_piece(consultation, p))
+            except Exception as exc:
+                erreurs.append(f"{p['nom']} : {exc}")
+        dossiers = {'reponse': '1_A_DEPOSER/', 'memoire': '1_A_DEPOSER/', 'autre': '1_A_DEPOSER/Annexes/'}
+        if complet:
+            dossiers.update({'devis': '2_TRAVAIL_INTERNE/Devis_fournisseurs/', 'metres': '2_TRAVAIL_INTERNE/Metres/'})
+        inclus = []
         for row in docs:
-            path=Path(row['storepath'])
-            if path.is_file():
-                rel=safe_relpath(row['relpath'])
-                prefix=category_folder.get(row['category'],'Annexes')
-                z.write(path,arcname=prefix+'/'+row['id'][:8]+'_'+rel)
-        z.writestr('Suivi/inventaire_documents.json',json.dumps([row_public(d) for d in docs],ensure_ascii=False,indent=2))
-    journaliser(consultation, 'export_dossier_zip', {'fichiers': len(docs)})
-    return FileResponse(archive,filename=f'SIE_{consultation}_DOSSIER_DE_TRAVAIL.zip',media_type='application/zip',background=BackgroundTask(lambda: archive.unlink(missing_ok=True)))
+            path = Path(row['storepath'])
+            if row['category'] in dossiers and path.is_file():
+                z.write(path, arcname=nom_libre(dossiers[row['category']] + safe_relpath(row['relpath'])))
+                inclus.append(row['relpath'])
+        lignes = [f'SIE Tender Intelligence — dossier de réponse {consultation}', f'Exporté le {timestamp()} (UTC)', '',
+                  'Le dépôt sur la plateforme de l’acheteur reste une action humaine. Relire et signer chaque pièce avant dépôt.', '',
+                  'CONTRÔLE FINAL : ' + controle.get('libelle', '')]
+        lignes += [f"- [BLOQUANT] {p['titre']} : {p['detail']}" for p in controle.get('points', []) if p.get('niveau') == 'bloquant']
+        lignes += [f"- [À VÉRIFIER] {p['titre']} : {p['detail']}" for p in controle.get('points', []) if p.get('niveau') == 'majeur']
+        lignes += [f"- [DÉROGATION] {p['titre']} : {p['derogation']['justification']} ({p['derogation'].get('auteur') or 'auteur non renseigné'})"
+                   for p in controle.get('points', []) if p.get('derogation')]
+        lignes += ['', 'PIÈCES PRODUITES PAR L’OUTIL :'] + [f"- {p['nom']} — {'prête' if p['pret'] else 'À REVOIR'} ({p['detail']})" for p in pieces]
+        lignes += ['', 'VALIDATIONS SIE :'] + [f"- {l} : {'oui' if validations.get(k) else 'NON'}" for k, l in
+                                               (('tech', 'Contenu technique et mémoire'), ('finance', 'Chiffrage et DPGF'), ('admin', 'Pièces administratives et signatures'))]
+        if erreurs:
+            lignes += ['', 'PIÈCES NON GÉNÉRÉES :'] + ['- ' + e for e in erreurs]
+        z.writestr('00_A_LIRE_AVANT_DEPOT.txt', '\n'.join(lignes))
+        z.writestr('2_TRAVAIL_INTERNE/controle_final.json', json.dumps(controle, ensure_ascii=False, indent=2))
+        z.writestr('2_TRAVAIL_INTERNE/pieces.json', json.dumps({'produites': pieces, 'importees': inclus}, ensure_ascii=False, indent=2))
+    journaliser(consultation, 'export_dossier_zip', {'pieces_produites': len(pieces), 'pieces_importees': len(inclus), 'complet': bool(complet),
+                                                     'verdict': controle.get('verdict')})
+    return FileResponse(archive, filename=f'SIE_{consultation}_DOSSIER_A_DEPOSER.zip', media_type='application/zip',
+                        background=BackgroundTask(lambda: archive.unlink(missing_ok=True)))
 
 
 app.mount('/static',StaticFiles(directory=ROOT/'static'),name='static')

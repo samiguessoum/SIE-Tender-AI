@@ -55,8 +55,8 @@ def test_excel_and_export(client):
     assert data.status_code==200
     with zipfile.ZipFile(io.BytesIO(data.content)) as z:
         assert '00_A_LIRE_AVANT_DEPOT.txt' in z.namelist()
-        assert 'Offre/SIE_DPGF_PROVISOIRE.xlsx' in z.namelist()
-        assert b'PAS UNE OFFRE' in z.read('00_A_LIRE_AVANT_DEPOT.txt')
+        assert '2_TRAVAIL_INTERNE/controle_final.json' in z.namelist()
+        assert 'action humaine' in z.read('00_A_LIRE_AVANT_DEPOT.txt').decode('utf-8')
 
 
 def test_archive_search(client):
@@ -105,14 +105,11 @@ def test_analyse_structuree_et_alertes(client):
 
 
 def test_pas_de_melange_entre_consultations_proches(client):
-    # AO1 ne doit pas récupérer les brouillons d'AO10 (ancien filtre « consultation in clé »)
-    body={'state':{'lines':[],'docs':[]},'sieContexts':{},'fiches':{},'metresStore':{},
-          'sieMemoStore':{'AO1::1::Lot 1':{'sections':{'m':'texte AO1'}},'AO10::1::Lot 1':{'sections':{'m':'texte AO10'}}}}
-    assert client.put('/api/state',json=body).status_code==200
+    # AO1 ne doit pas récupérer les pièces d'AO10 (identifiants proches)
+    assert client.post('/api/files/AO10/upload',files={'file':('AE AO10.pdf',b'%PDF-1.4 x','application/pdf')},data={'category':'reponse'}).status_code==200
     data=client.get('/api/export/AO1/dossier.zip')
     with zipfile.ZipFile(io.BytesIO(data.content)) as z:
-        memos=z.read('Suivi/brouillons_memoire.json').decode('utf-8')
-    assert 'texte AO1' in memos and 'texte AO10' not in memos
+        assert not any('AO10' in n for n in z.namelist())
 
 
 def test_import_par_blocs_rattache_a_sa_consultation(client):
@@ -176,7 +173,7 @@ def test_controle_final_et_derogation(client):
     assert not any(p['niveau']=='bloquant' for p in r['points'] if p['code']==visite['code'])
     data=client.get('/api/export/AO7/dossier.zip')
     with zipfile.ZipFile(io.BytesIO(data.content)) as z:
-        assert 'Suivi/controle_final.json' in z.namelist()
+        assert '2_TRAVAIL_INTERNE/controle_final.json' in z.namelist() and '1_A_DEPOSER/Offre/Cadre de reponse.pdf' in z.namelist()
         assert 'DÉROGATION' in z.read('00_A_LIRE_AVANT_DEPOT.txt').decode('utf-8')
     assert client.delete('/api/controle/AO7/derogations',params={'code':visite['code']}).status_code==200
     assert 'controle_derogation' in [j['action'] for j in client.get('/api/journal/AO7').json()['journal']]
@@ -468,3 +465,16 @@ def test_memoire_plan_sections_blocs_export(client):
     assert client.put('/api/memoire/AO11',json={'lot':'6','statut':'Validé par SIE','pages_max':'20'}).json()['pages_max']==20
     x=client.get('/api/memoire/AO11/export.docx?lot=6')
     assert x.status_code==200 and 'Memoire_technique_SIE_AO11_lot6.docx' in x.headers['content-disposition']
+
+
+def test_dossier_a_deposer_reunit_les_pieces_produites(client):
+    pieces=client.get('/api/dossier/AO11/pieces').json()['pieces']
+    types={(p['type'],p['lot']) for p in pieces}
+    assert ('dpgf','6') in types and ('memoire','6') in types and ('planning','6') in types
+    data=client.get('/api/export/AO11/dossier.zip')
+    with zipfile.ZipFile(io.BytesIO(data.content)) as z:
+        noms=z.namelist()
+        assert any(n.startswith('1_A_DEPOSER/') and n.endswith('_SIE.xlsx') for n in noms)
+        assert '1_A_DEPOSER/Memoire_technique_SIE_AO11_lot6.docx' in noms and '1_A_DEPOSER/Planning_SIE_AO11_lot6.xlsx' in noms
+        assert 'PIÈCES PRODUITES' in z.read('00_A_LIRE_AVANT_DEPOT.txt').decode('utf-8')
+    assert not any('Devis' in n for n in noms)
