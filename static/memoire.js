@@ -1,12 +1,24 @@
 /* Mémoire technique : plan tiré du DCE (critères notés, plan imposé ou trame SIE), une section par point noté,
    contenus SIE réutilisables, rédaction IA sourcée (branchement prévu pour le futur moteur SIE), export Word. */
 
-const pfMem={donnees:{},charge:{},blocs:null,onglet:'redaction',ia:{},minuteurs:{},ouvertes:{}};
+const pfMem={donnees:{},charge:{},cadre:{},identite:null,blocs:null,onglet:'redaction',ia:{},minuteurs:{},ouvertes:{}};
 const PF_STATUT_SEC={a_rediger:['À rédiger','gray'],redige:['Rédigé','blue'],valide:['Validé','green']};
 const pfMemCle=(id,lot)=>id+'|'+lot;
 function pfMemCharger(id,lot,force){
  const k=pfMemCle(id,lot);if(pfMem.charge[k]&&!force)return;pfMem.charge[k]=true;
  sieJson('/api/memoire/'+encodeURIComponent(id)+'?lot='+encodeURIComponent(lot)).then(r=>{pfMem.donnees[k]=r;if(state.view==='memoire')render()}).catch(e=>{pfMem.donnees[k]={erreur:e.message};render()});
+ pfMemCadre(id,lot);
+}
+function pfMemCadre(id,lot){sieJson('/api/memoire/'+encodeURIComponent(id)+'/cadre?lot='+encodeURIComponent(lot)).then(r=>{pfMem.cadre[pfMemCle(id,lot)]=r;if(state.view==='memoire')render()}).catch(()=>{})}
+const PF_IDENTITE=[['raison_sociale','Raison sociale'],['adresse','Adresse postale'],['telephone','Téléphone'],['courriel','Courriel'],['site','Site internet'],['siret','N° SIRET'],['horaires','Horaires d’ouverture'],['referent','Interlocuteur référent (nom, qualité, coordonnées)'],['fermeture','Période(s) de fermeture annuelle']];
+function pfMemCadreCarte(id,lot){
+ const c=pfMem.cadre[pfMemCle(id,lot)];if(!c||!c.document)return '';
+ const rub=c.rubriques.filter(r=>!r.prix),ok=rub.filter(r=>r.section&&r.section.mots).length;
+ return pfCarte('Cadre de réponse de l’acheteur',`<b>${esc(c.document.filename)}</b> — document noté, à remettre complété. Le texte de chaque section rattachée à un point noté est recopié dans la case prévue ; l’identité de SIE remplit le tableau d’identification. Le fichier de l’acheteur n’est jamais modifié : l’outil en remplit une copie.`,
+  `<a class="btn sm primary" href="/api/memoire/${encodeURIComponent(id)}/cadre.docx?lot=${encodeURIComponent(lot)}" onclick="setTimeout(()=>pfMemCadre('${id}',${pfJs(lot)}),800)">↓ Cadre rempli (Word)</a>`,
+  `<div class="card-body"><div class="pf-mem-rubs">${rub.map(r=>`<div class="pf-mem-rub"><span class="badge ${r.section?(r.section.mots?'green':'amber'):'gray'}">${esc(r.code)}</span> <span>${esc(r.libelle.replace(/^\s*(sous[- ]?)?crit[èe]re\s*[\d.]+\s*[:–-]?\s*/i,''))}</span>
+   <span class="small muted">${r.section?(r.section.mots?r.section.mots+' mots':'section vide'):'aucune section rattachée'}</span></div>`).join('')}</div>
+   <p class="small">${ok} / ${rub.length} point(s) noté(s) rédigé(s).${c.identite_vide.length?` Identité SIE incomplète (${c.identite_vide.length} champ(s)) : <a href="#" onclick="pfMem.onglet='blocs';render();return false">la compléter</a>.`:''}</p></div>`);
 }
 function pfMemBlocs(force){if(pfMem.blocs&&!force)return;pfMem.blocs={blocs:[],pied:'',trame:[]};sieJson('/api/memoire-blocs').then(r=>{pfMem.blocs=r;if(state.view==='memoire')render()}).catch(()=>{})}
 async function pfMemAppel(lot,url,opt){
@@ -77,7 +89,13 @@ function pfMemBlocsVue(){
  return pfCarte('Contenus SIE réutilisables','Rédigés une fois, insérés dans chaque mémoire : présentation de l’entreprise, bureau d’études, moyens humains et matériels, démarche qualité, sécurité, déchets, RSE… Une étoile ★ signale ceux qui correspondent à la section.','',
   `<div class="card-body">${(B.blocs||[]).map(ligne).join('')||'<p class="muted">Aucun contenu pour l’instant.</p>'}
    <details class="pf-section" ${(B.blocs||[]).length?'':'open'}><summary>＋ Nouveau contenu</summary><div class="pf-mem-corps">${pfMemBlocForm({},B)}</div></details>
+   <h4 style="margin:18px 0 6px">Identité de SIE (reportée dans les cadres de réponse)</h4>${pfMemIdentite()}
    <label class="pf-f" style="margin-top:14px"><span>Pied de page des mémoires (raison sociale, adresse, SIRET…)</span><input class="field" data-k="mem-pied" value="${pfAttr(B.pied||'')}" onchange="sieJson('/api/memoire-blocs',pfMemJson('POST',{pied:this.value})).then(r=>{pfMem.blocs=r;toast('Pied de page enregistré.')})"></label></div>`);
+}
+function pfMemIdentite(){
+ if(!pfMem.identite){pfMem.identite={};sieJson('/api/parametres/identite').then(r=>{pfMem.identite=r;render()}).catch(()=>{})}
+ const I=pfMem.identite;
+ return `<div class="pf-grid3">${PF_IDENTITE.map(([k,l])=>`<label class="pf-f"><span>${l}</span><input class="field" data-k="id-${k}" value="${pfAttr(I[k]||'')}" onchange="sieJson('/api/parametres/identite',pfMemJson('PUT',{${k}:this.value})).then(r=>{pfMem.identite=r;pfMem.cadre={};toast('Enregistré.')})"></label>`).join('')}</div>`;
 }
 function pfMemBlocForm(b,B){
  const f='pf-bloc-'+(b.id||'n');
@@ -110,7 +128,7 @@ function pfMemoireV2(){
   `<div class="card-body pf-mem-plans">${choixPlan.map(([k,l,p])=>`<div class="pf-mem-plan ${m.source_plan===k?'on':''}"><b>${l}</b><span class="small muted">${p.length?p.length+' section(s) : '+esc(p.slice(0,4).map(x=>x.titre).join(' · '))+(p.length>4?'…':''):k==='impose'?'aucun plan imposé relevé — lancez la lecture des consignes ci-dessous':'aucun critère dans l’analyse'}</span>
    <button class="btn sm ${!secs.length&&k==='criteres'&&p.length?'primary':''}" ${p.length?'':'disabled'} onclick="pfMemPlan(${pfJs(lot)},'${k}')">${m.source_plan===k?'Reconstruire':'Utiliser'}</button></div>`).join('')}</div>`);
  const consignes=pfCarte('Consignes du RC pour le mémoire','Forme (pages, police, annexes), plan imposé et contenu attendu, chacun avec sa page.','',`<div class="card-body">${pfIABloc('regles_memoire',null,'Lire les consignes du RC')}</div>`);
- if(!secs.length)return tete+onglets+ongLots+plans+consignes;
+ if(!secs.length)return tete+onglets+ongLots+pfMemCadreCarte(id,lot)+plans+consignes;
  const faites=secs.filter(s=>s.statut!=='a_rediger').length,val=secs.filter(s=>s.statut==='valide').length;
  const entete=`<div class="pf-dem-kpis"><div class="pf-chif-kpi"><span>Sections rédigées</span><b>${faites} / ${secs.length}</b></div><div class="pf-chif-kpi"><span>Sections validées</span><b>${val}</b></div><div class="pf-chif-kpi"><span>Volume estimé</span><span id="pf-mem-pages">${pfMemPages(d)}</span></div>
   <div class="pf-chif-kpi"><span>Statut du mémoire</span><select class="field" onchange="pfMemEntete(${pfJs(lot)},{statut:this.value})">${['Brouillon','En relecture','Validé par SIE'].map(x=>`<option ${m.statut===x?'selected':''}>${x}</option>`).join('')}</select></div></div>`;
@@ -119,7 +137,7 @@ function pfMemoireV2(){
   `<div class="card-body">${secs.map((s,i)=>pfMemSectionCarte(lot,s,i,secs.length,blocs)).join('')}
    <div class="pf-edit-actions"><button class="btn sm" onclick="pfMemAppel(${pfJs(lot)},'/sections',pfMemJson('POST',{lot:${pfJs(lot)},titre:'Nouvelle section'}))">＋ Ajouter une section</button>
    <label class="pf-inline small">Pages maximum (RC) <input class="field pf-pl-n" type="number" min="1" value="${d.pages_max||''}" onchange="pfMemEntete(${pfJs(lot)},{pages_max:this.value})"></label></div></div>`);
- return tete+onglets+ongLots+entete+corps+consignes+plans;
+ return tete+onglets+ongLots+entete+pfMemCadreCarte(id,lot)+corps+consignes+plans;
 }
 function pfTabsMem(){return `<div class="pf-tabs pf-tabs-main">${[['redaction','Rédaction'],['blocs','Contenus SIE réutilisables']].map(([k,l])=>`<button class="${pfMem.onglet===k?'on':''}" onclick="pfMem.onglet='${k}';render()">${l}</button>`).join('')}<button class="${pfMem.onglet==='archives'?'on':''}" onclick="pfMem.onglet='archives';render()">Bibliothèque des anciens mémoires</button></div>`}
 PF_VUES.memoire=pfMemoireV2;

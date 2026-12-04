@@ -285,3 +285,4 @@ tr.pf-incomplet .pf-des div{color:#3d4a60}
 .pf-mem-plans{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
 .pf-mem-plan{border:1px solid var(--line);border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:6px}.pf-mem-plan.on{border-color:#1f4e8c;background:#f3f7fc}
 .pf-mem-plan .btn{align-self:flex-start}.pf-rouge{color:#b3261e}
+.pf-mem-rubs{display:flex;flex-direction:column;gap:6px}.pf-mem-rub{display:flex;gap:8px;align-items:baseline;font-size:13px}.pf-mem-rub span:nth-child(2){flex:1}

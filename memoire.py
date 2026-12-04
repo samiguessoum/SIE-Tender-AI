@@ -170,3 +170,127 @@ def export_docx(meta: dict, sections: list[dict], taches: list[dict] | None = No
     mem = io.BytesIO()
     doc.save(mem)
     return mem.getvalue()
+
+
+# ---------------------------------------------------------------------------- cadre de réponse de l'acheteur
+CODE_CRITERE = re.compile(r'(?:sous[- ]?)?crit[èe]re\s*n?°?\s*(\d+(?:\.\d+)*)', re.I)
+IDENTITE = [  # champ SIE -> motif du libellé dans le cadre
+    ('raison_sociale', r'raison sociale|d[ée]nomination|nom du candidat|^nom\b'),
+    ('adresse', r'adresse'),
+    ('telephone', r't[ée]l[ée]phone|^t[ée]l\b'),
+    ('courriel', r'courriel|e-?mail|m[ée]l\b'),
+    ('site', r'site internet|site web'),
+    ('siret', r'siret|siren'),
+    ('horaires', r'horaires'),
+    ('referent', r'interlocuteur r[ée]f[ée]rent|interlocuteur principal|contact'),
+    ('fermeture', r'fermeture'),
+]
+
+
+def _vide(cell) -> bool:
+    return not cell.text.strip()
+
+
+def _ecrire(cell, texte: str):
+    """Remplace le contenu d'une cellule vide par le texte (puces « • », sous-titres en gras, [À COMPLÉTER] surligné)."""
+    from docx.enum.text import WD_COLOR_INDEX
+    for p in cell.paragraphs[1:]:
+        p._element.getparent().remove(p._element)
+    premier = True
+    for l in (texte or '').strip().split('\n'):
+        s = l.strip()
+        if not s:
+            continue
+        p = cell.paragraphs[0] if premier else cell.add_paragraph()
+        premier = False
+        titre = re.match(r'^#{1,4}\s+(.*)', s)
+        puce = re.match(r'^[-•▪➢►*]\s+(.*)', s)
+        texte_l = titre[1] if titre else ('• ' + puce[1] if puce else s)
+        for k, morceau in enumerate(re.split(r'(\[À COMPL[ÉE]TER[^\]]*\])', texte_l)):
+            if morceau:
+                r = p.add_run(morceau)
+                r.bold = bool(titre) or bool(k % 2)
+                if k % 2:
+                    r.font.highlight_color = WD_COLOR_INDEX.YELLOW
+
+
+def _cellules_uniques(row):
+    vus, sortie = set(), []
+    for c in row.cells:
+        if id(c._tc) not in vus:
+            vus.add(id(c._tc))
+            sortie.append(c)
+    return sortie
+
+
+def rubriques_cadre(contenu: bytes) -> list[dict]:
+    """Points notés repérés dans le cadre : code et libellé (« Sous-critère 1.1 : … »)."""
+    from docx import Document
+    d = Document(io.BytesIO(contenu))
+    vus, sortie = set(), []
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+    textes = []                     # dans l'ordre du document
+    for el in d.element.body.iterchildren():
+        if el.tag.endswith('}p'):
+            textes.append(Paragraph(el, d).text)
+        elif el.tag.endswith('}tbl'):
+            textes += [c.text for r in Table(el, d).rows for c in _cellules_uniques(r)]
+    for t in textes:
+        m = CODE_CRITERE.search(t or '')
+        if m and m[1] not in vus and len(t) < 400:
+            vus.add(m[1])
+            sortie.append({'code': m[1], 'libelle': ' '.join(t.split())[:300]})
+    return sortie
+
+
+def remplir_cadre(contenu: bytes, reponses: dict, identite: dict) -> tuple[bytes, dict]:
+    """Copie remplie du cadre : la réponse de chaque point noté va dans la première cellule vide qui suit son titre ;
+    les champs d'identification (libellé | valeur vide) reçoivent les informations de SIE. Rien n'est écrasé."""
+    from docx import Document
+    d = Document(io.BytesIO(contenu))
+    remplis, identite_remplie = [], []
+    # points notés : code le plus précis du tableau, puis première cellule vide après le titre
+    for t in d.tables:
+        code = None
+        for r in t.rows:
+            cells = _cellules_uniques(r)
+            texte = ' '.join(c.text for c in cells)
+            m = CODE_CRITERE.search(texte)
+            if m:
+                code = m[1]
+                continue
+            if code and code in reponses and code not in remplis and len(cells) == 1 and _vide(cells[0]):
+                _ecrire(cells[0], reponses[code])
+                remplis.append(code)
+        # identification : tableau à deux colonnes libellé / valeur
+        for r in t.rows:
+            cells = _cellules_uniques(r)
+            if len(cells) == 2 and cells[0].text.strip() and _vide(cells[1]):
+                lib = cells[0].text.strip().lower()
+                for cle, motif in IDENTITE:
+                    if identite.get(cle) and re.search(motif, lib) and cle not in identite_remplie:
+                        _ecrire(cells[1], identite[cle])
+                        identite_remplie.append(cle)
+                        break
+    # cadres sans tableau : réponse insérée sous le paragraphe titre du point noté
+    if len(remplis) < len(reponses):
+        paras = list(d.paragraphs)
+        for i, p in enumerate(paras):
+            m = CODE_CRITERE.search(p.text)
+            if m and m[1] in reponses and m[1] not in remplis:
+                from copy import deepcopy
+                suivant = p._element
+                for l in [x.strip() for x in reponses[m[1]].strip().split('\n') if x.strip()]:
+                    el = deepcopy(p._element)
+                    for r in list(el):
+                        if r.tag.endswith('}r') or r.tag.endswith('}hyperlink'):
+                            el.remove(r)
+                    suivant.addnext(el)
+                    suivant = el
+                    from docx.text.paragraph import Paragraph
+                    Paragraph(el, p._parent).add_run(re.sub(r'^#{1,4}\s+', '', re.sub(r'^[-•▪➢►*]\s+', '• ', l)))
+                remplis.append(m[1])
+    mem = io.BytesIO()
+    d.save(mem)
+    return mem.getvalue(), {'remplis': remplis, 'identite': identite_remplie}

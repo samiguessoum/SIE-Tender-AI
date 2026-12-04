@@ -1690,6 +1690,82 @@ def memoire_section_supprimer(consultation: str, sid: int):
     return _memoire(consultation, s['lot'])
 
 
+IDENTITE_CLES = [k for k, _ in memoire.IDENTITE]
+
+
+def _identite():
+    with db() as cx:
+        rows = {r['cle'][11:]: r['valeur'] for r in cx.execute("SELECT * FROM parametres WHERE cle LIKE 'entreprise.%'").fetchall()}
+    return {k: rows.get(k) or '' for k in IDENTITE_CLES}
+
+
+@app.get('/api/parametres/identite')
+def identite_lire():
+    return _identite()
+
+
+@app.put('/api/parametres/identite')
+async def identite_enregistrer(request: Request):
+    # Identité de SIE reportée dans les cadres de réponse (raison sociale, adresse, SIRET…)
+    b = await request.json()
+    with LOCK, db() as cx:
+        for k in IDENTITE_CLES:
+            if k in b:
+                cx.execute('INSERT INTO parametres(cle,valeur) VALUES (?,?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur',
+                           ('entreprise.' + k, str(b[k] or '').strip()[:400]))
+    return _identite()
+
+
+def _cadre_doc(consultation, lot):
+    """Cadre de réponse technique de l'acheteur (.docx) : celui du lot, sinon le commun."""
+    with db() as cx:
+        an = cx.execute('SELECT resultat FROM analyses WHERE consultation=? ORDER BY id DESC LIMIT 1', (consultation,)).fetchone()
+        docs = {r['relpath']: dict(r) for r in cx.execute("SELECT * FROM documents WHERE consultation=? AND category='dce'", (consultation,)).fetchall()}
+    if not an:
+        return None
+    cand = [e for e in json.loads(an['resultat']).get('inventaire') or [] if e['type'] == 'CRT' and not e.get('doublon_de')
+            and not e.get('ancienne_version') and e['relpath'].lower().endswith('.docx') and e['relpath'] in docs]
+    cand.sort(key=lambda e: 0 if str(e.get('lot') or '') == lot else 1 if not e.get('lot') else 2)
+    return docs[cand[0]['relpath']] if cand and (not cand[0].get('lot') or str(cand[0]['lot']) == lot) else None
+
+
+@app.get('/api/memoire/{consultation}/cadre')
+def memoire_cadre(consultation: str, lot: str = ''):
+    safe_id(consultation)
+    lot = _lot_propre(lot)
+    doc = _cadre_doc(consultation, lot)
+    if not doc:
+        return {'document': None, 'rubriques': []}
+    rub = memoire.rubriques_cadre(Path(doc['storepath']).read_bytes())
+    with db() as cx:
+        sec = {r['critere']: dict(r) for r in cx.execute("SELECT id, titre, critere, statut, contenu FROM memoire_sections WHERE consultation=? AND lot=? AND critere<>''",
+                                                        (consultation, lot)).fetchall()}
+    for r in rub:
+        s = sec.get(r['code'])
+        r['section'] = {'id': s['id'], 'titre': s['titre'], 'statut': s['statut'], 'mots': memoire.mots(s['contenu'])} if s else None
+        r['prix'] = bool(re.search(r'\bprix\b', r['libelle'], re.I))
+    ident = _identite()
+    return {'document': row_public(doc), 'rubriques': rub, 'identite_vide': [k for k, v in ident.items() if not v]}
+
+
+@app.get('/api/memoire/{consultation}/cadre.docx')
+def memoire_cadre_rempli(consultation: str, lot: str = ''):
+    # Copie remplie du cadre de l'acheteur : réponses des sections rattachées aux points notés + identité SIE
+    safe_id(consultation)
+    lot = _lot_propre(lot)
+    doc = _cadre_doc(consultation, lot)
+    if not doc:
+        raise HTTPException(404, 'Pas de cadre de réponse Word dans ce DCE')
+    with db() as cx:
+        reponses = {r['critere']: r['contenu'] for r in cx.execute("SELECT critere, contenu FROM memoire_sections WHERE consultation=? AND lot=? AND critere<>'' AND contenu<>''",
+                                                                  (consultation, lot)).fetchall()}
+    contenu, rapport = memoire.remplir_cadre(Path(doc['storepath']).read_bytes(), reponses, _identite())
+    journaliser(consultation, 'cadre_reponse_rempli', {'lot': lot, **rapport})
+    nom = Path(doc['filename']).stem + ' - SIE.docx'
+    return Response(contenu, media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                    headers={'Content-Disposition': "attachment; filename*=utf-8''" + quote(nom)})
+
+
 @app.get('/api/memoire/{consultation}/export.docx')
 def memoire_export(consultation: str, lot: str = ''):
     safe_id(consultation)

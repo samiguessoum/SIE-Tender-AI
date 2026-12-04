@@ -27,3 +27,21 @@ def test_export_word():
     assert 'MÉMOIRE TECHNIQUE' in textes and '1. Planning' in textes and 'point' in textes and 'Phasage' in textes
     assert any(r.font.highlight_color for p in d.paragraphs for r in p.runs if 'COMPLÉTER' in r.text)
     assert d.tables[0].rows[1].cells[0].text == 'Relevés' and d.tables[0].rows[1].cells[1].text == '01/03/2027'
+
+
+def test_cadre_de_reponse_rempli_sans_rien_ecraser():
+    from docx import Document
+    d = Document()
+    t = d.add_table(rows=2, cols=2)
+    t.cell(0, 0).text, t.cell(1, 0).text, t.cell(1, 1).text = 'Nom ou raison sociale', 'N° SIRET', 'déjà saisi'
+    c = d.add_table(rows=3, cols=1)
+    c.cell(0, 0).text = 'Sous-critère 1.1 : Méthodologie (15 points)'
+    c.cell(2, 0).text = 'Autres remarques'
+    d.add_paragraph('Sous-critère 2.1 : Déchets')
+    mem = io.BytesIO(); d.save(mem)
+    assert [r['code'] for r in memoire.rubriques_cadre(mem.getvalue())] == ['1.1', '2.1']
+    x, rap = memoire.remplir_cadre(mem.getvalue(), {'1.1': '## Études\n- relevés', '2.1': 'Tri sélectif.'}, {'raison_sociale': 'SIE', 'siret': '424'})
+    r = Document(io.BytesIO(x))
+    assert r.tables[0].cell(0, 1).text == 'SIE' and r.tables[0].cell(1, 1).text == 'déjà saisi'
+    assert r.tables[1].cell(1, 0).text == 'Études\n• relevés' and r.tables[1].cell(2, 0).text == 'Autres remarques'
+    assert 'Tri sélectif.' in [p.text for p in r.paragraphs] and rap == {'remplis': ['1.1', '2.1'], 'identite': ['raison_sociale']}
