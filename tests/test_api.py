@@ -407,6 +407,7 @@ def test_devis_fournisseurs_import_comparatif_et_prix_retenu(client):
     assert client.post('/api/devis/AO11',files={'file':('note.txt',b'texte','text/plain')},data={'fournisseur':'X','lot':'6'}).status_code==415
     assert client.post('/api/devis/AO11',files={'file':('casse.docx',b'pas un docx','application/octet-stream')},data={'fournisseur':'X','lot':'6'}).status_code==422
     # moins cher : Sonepar pour l'article 0, Rexel pour l'article 1 ; prix saisi à la main conservé
+    client.patch(f'/api/chiffrage/AO11/articles/{ids[0]}',json={'prix_fournisseur':None})                # prix saisi par un test précédent
     client.patch(f'/api/chiffrage/AO11/articles/{ids[2]}',json={'prix_fournisseur':99})
     r=client.post('/api/devis/AO11/retenir',json={'moins_cher':True,'lot':'6'}).json()
     p={a['id']:(a['prix_fournisseur'],a['fournisseur']) for a in r['articles']}
