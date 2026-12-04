@@ -13,7 +13,7 @@ function pfMemCadre(id,lot){sieJson('/api/memoire/'+encodeURIComponent(id)+'/cad
 const PF_IDENTITE=[['raison_sociale','Raison sociale'],['adresse','Adresse postale'],['telephone','Téléphone'],['courriel','Courriel'],['site','Site internet'],['siret','N° SIRET'],['horaires','Horaires d’ouverture'],['referent','Interlocuteur référent (nom, qualité, coordonnées)'],['fermeture','Période(s) de fermeture annuelle']];
 function pfMemCadreCarte(id,lot){
  const c=pfMem.cadre[pfMemCle(id,lot)];if(!c||!c.document)return '';
- const rub=c.rubriques.filter(r=>!r.prix),ok=rub.filter(r=>r.section&&r.section.mots).length;
+ const rub=c.rubriques.filter(r=>!r.prix&&!c.rubriques.some(x=>x.code.startsWith(r.code+'.'))),ok=rub.filter(r=>r.section&&r.section.mots).length;
  return pfCarte('Cadre de réponse de l’acheteur',`<b>${esc(c.document.filename)}</b> — document noté, à remettre complété. Le texte de chaque section rattachée à un point noté est recopié dans la case prévue ; l’identité de SIE remplit le tableau d’identification. Le fichier de l’acheteur n’est jamais modifié : l’outil en remplit une copie.`,
   `<a class="btn sm primary" href="/api/memoire/${encodeURIComponent(id)}/cadre.docx?lot=${encodeURIComponent(lot)}" onclick="setTimeout(()=>pfMemCadre('${id}',${pfJs(lot)}),800)">↓ Cadre rempli (Word)</a>`,
   `<div class="card-body"><div class="pf-mem-rubs">${rub.map(r=>`<div class="pf-mem-rub"><span class="badge ${r.section?(r.section.mots?'green':'amber'):'gray'}">${esc(r.code)}</span> <span>${esc(r.libelle.replace(/^\s*(sous[- ]?)?crit[èe]re\s*[\d.]+\s*[:–-]?\s*/i,''))}</span>
