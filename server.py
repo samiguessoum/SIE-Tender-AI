@@ -176,6 +176,21 @@ def setup():
                    'consultation TEXT NOT NULL REFERENCES consultations(id) ON DELETE CASCADE, decision TEXT NOT NULL, '
                    'commentaire TEXT NOT NULL DEFAULT \'\', created TEXT NOT NULL)')
         cx.execute('CREATE INDEX IF NOT EXISTS idx_decisions_consultation ON decisions(consultation)')
+        # Référentiels partagés : fournisseurs (et leurs contacts), équipe SIE, personnes pour les visites
+        for spec in etat_app.LISTES.values():
+            cx.execute(f"CREATE TABLE IF NOT EXISTS {spec['table']} (id TEXT PRIMARY KEY, ordre INTEGER NOT NULL, "
+                       + ''.join(f'{c} TEXT, ' for c in spec['champs'].values())
+                       + 'autres TEXT NOT NULL, enfants_table INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL, '
+                         'empreinte TEXT NOT NULL, cree TEXT NOT NULL, maj TEXT NOT NULL)')
+            en = spec.get('enfants')
+            if en:
+                cx.execute(f"CREATE TABLE IF NOT EXISTS {en['table']} (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                           f"{en['parent']} TEXT NOT NULL REFERENCES {spec['table']}(id) ON DELETE CASCADE, ordre INTEGER NOT NULL, "
+                           + ''.join(f'{c} TEXT, ' for c in en['champs'].values()) + 'autres TEXT NOT NULL)')
+                cx.execute(f"CREATE INDEX IF NOT EXISTS idx_{en['table']} ON {en['table']}({en['parent']}, ordre)")
+        # fournisseur des devis : lien vers la fiche fournisseur (le nom reste, tel qu'au moment de l'import)
+        if 'fournisseur_id' not in cx.colonnes('devis'):
+            cx.execute("ALTER TABLE devis ADD COLUMN fournisseur_id TEXT")
         cx.execute('CREATE TABLE IF NOT EXISTS etat_global (cle TEXT PRIMARY KEY, contenu TEXT NOT NULL, version INTEGER NOT NULL, '
                    'empreinte TEXT NOT NULL, maj TEXT NOT NULL)')
         cx.execute('CREATE TABLE IF NOT EXISTS etat_versions (id INTEGER PRIMARY KEY AUTOINCREMENT, partie TEXT NOT NULL, '
@@ -265,12 +280,23 @@ def _etat_charger(cx):
     for l in cx.execute('SELECT * FROM lots ORDER BY consultation, ordre').fetchall():
         lots.setdefault(l['consultation'], []).append(l)
     parties = {r['id']: etat_app.depuis_ligne(r['id'], r, lots.get(r['id'], [])) for r in rows}
+    versions = {'c:' + r['id']: r['version'] for r in rows}
+    elements = {}
+    for prefixe, spec in etat_app.LISTES.items():
+        enfants = {}
+        en = spec.get('enfants')
+        if en:
+            for x in cx.execute(f"SELECT * FROM {en['table']} ORDER BY {en['parent']}, ordre").fetchall():
+                enfants.setdefault(x[en['parent']], []).append(x)
+        for r in cx.execute(f"SELECT * FROM {spec['table']} ORDER BY ordre, id").fetchall():
+            cle = prefixe + ':' + r['id']
+            elements[cle] = etat_app.element_depuis_ligne(prefixe, r['id'], r, enfants.get(r['id'], []))
+            versions[cle] = r['version']
     ref = json.loads(glob['referentiels']['contenu']) if 'referentiels' in glob else {}
     itf = json.loads(glob['interface']['contenu']) if 'interface' in glob else {}
-    versions = {'c:' + r['id']: r['version'] for r in rows}
     if 'referentiels' in glob:
         versions['referentiels'] = glob['referentiels']['version']
-    return etat_app.assembler(parties, ref, itf), versions
+    return etat_app.assembler(parties, etat_app.assembler_listes(elements, ref), itf), versions
 
 
 def get_state():
@@ -294,15 +320,83 @@ def _archiver_version(cx, partie, version, contenu, maintenant):
     cx.execute('DELETE FROM etat_versions WHERE partie=? AND version<=?', (partie, version - 50))
 
 
-def _etat_enregistrer(cx, nouvel, base=None, confirme=False, historiser=True):
-    """Enregistre l'état envoyé par un écran, consultation par consultation.
+def _versions_actuelles(cx):
+    """{clé de partie: ligne (ordre, version, empreinte)} pour les consultations et les listes de référentiels."""
+    actuelles = {'c:' + r['id']: r for r in cx.execute('SELECT id, ordre, version, empreinte FROM consultations').fetchall()}
+    for prefixe, spec in etat_app.LISTES.items():
+        for r in cx.execute(f"SELECT id, ordre, version, empreinte FROM {spec['table']}").fetchall():
+            actuelles[prefixe + ':' + r['id']] = r
+    return actuelles
 
-    base : versions des parties telles que l'écran les a chargées ({'c:<id>': n, 'referentiels': n}).
+
+def _ecrire_element(cx, prefixe, xid, element, ordre, version, empreinte, maintenant, existe):
+    spec = etat_app.LISTES[prefixe]
+    ligne, enfants = etat_app.element_vers_ligne(prefixe, element)
+    cols = list(spec['champs'].values()) + ['autres', 'enfants_table']
+    valeurs = [ligne[c] for c in cols]
+    if existe:
+        cx.execute(f"UPDATE {spec['table']} SET " + ', '.join(c + '=?' for c in cols) + ', ordre=?, version=?, empreinte=?, maj=? WHERE id=?',
+                   valeurs + [ordre, version, empreinte, maintenant, xid])
+    else:
+        cx.execute(f"INSERT INTO {spec['table']}(id," + ','.join(cols) + ',ordre,version,empreinte,cree,maj) VALUES('
+                   + ','.join(['?'] * (len(cols) + 6)) + ')', [xid] + valeurs + [ordre, version, empreinte, maintenant, maintenant])
+    en = spec.get('enfants')
+    if en:
+        cx.execute(f"DELETE FROM {en['table']} WHERE {en['parent']}=?", (xid,))
+        ccols = list(en['champs'].values())
+        cx.executemany(f"INSERT INTO {en['table']}({en['parent']},ordre," + ','.join(ccols) + ',autres) VALUES('
+                       + ','.join(['?'] * (len(ccols) + 3)) + ')',
+                       [[xid, x['ordre']] + [x[c] for c in ccols] + [x['autres']] for x in enfants])
+
+
+def _ecrire_consultation(cx, cid, partie, ordre, version, empreinte, maintenant, existe):
+    ligne, lots, decision = etat_app.vers_ligne(partie)
+    cols = ['intitule', 'acheteur', 'date_limite', 'lot_libelle', 'statut', 'montant', 'avancement', 'decision',
+            'cas_autres', 'fiche', 'fiche_lots', 'contexte', 'donnees']
+    valeurs = [ligne[c] for c in cols]
+    if existe:
+        cx.execute('UPDATE consultations SET ' + ', '.join(c + '=?' for c in cols) + ', ordre=?, version=?, empreinte=?, maj=? WHERE id=?',
+                   valeurs + [ordre, version, empreinte, maintenant, cid])
+    else:
+        cx.execute('INSERT INTO consultations(id,' + ','.join(cols) + ',ordre,version,empreinte,cree,maj) VALUES('
+                   + ','.join(['?'] * (len(cols) + 6)) + ')', [cid] + valeurs + [ordre, version, empreinte, maintenant, maintenant])
+    cx.execute('DELETE FROM lots WHERE consultation=?', (cid,))
+    cx.executemany('INSERT INTO lots(consultation,ordre,numero,code,intitule,retenu,autres) VALUES(?,?,?,?,?,?,?)',
+                   [(cid, l['ordre'], l['numero'], l['code'], l['intitule'], l['retenu'], l['autres']) for l in lots])
+    if decision is not None:
+        derniere = cx.execute('SELECT decision, commentaire FROM decisions WHERE consultation=? ORDER BY id DESC LIMIT 1', (cid,)).fetchone()
+        if (derniere is None and (decision['decision'] or decision['commentaire'])) or \
+                (derniere is not None and (derniere['decision'], derniere['commentaire']) != (decision['decision'], decision['commentaire'])):
+            cx.execute('INSERT INTO decisions(consultation,decision,commentaire,created) VALUES(?,?,?,?)',
+                       (cid, decision['decision'], decision['commentaire'], maintenant))
+
+
+def _supprimer_partie(cx, cle):
+    prefixe, xid = cle.split(':', 1)
+    if prefixe == 'c':
+        cx.execute('DELETE FROM lots WHERE consultation=?', (xid,))
+        cx.execute('DELETE FROM decisions WHERE consultation=?', (xid,))
+        cx.execute('DELETE FROM consultations WHERE id=?', (xid,))
+        return
+    spec = etat_app.LISTES[prefixe]
+    if spec.get('enfants'):
+        cx.execute(f"DELETE FROM {spec['enfants']['table']} WHERE {spec['enfants']['parent']}=?", (xid,))
+    cx.execute(f"DELETE FROM {spec['table']} WHERE id=?", (xid,))
+
+
+def _etat_enregistrer(cx, nouvel, base=None, confirme=False, historiser=True):
+    """Enregistre l'état envoyé par un écran, partie par partie : chaque consultation, chaque fournisseur, chaque
+    membre de l'équipe, chaque personne pour les visites, et le reste des référentiels.
+
+    base : versions des parties telles que l'écran les a chargées ({'c:<id>': n, 'f:<id>': n, 'referentiels': n}).
     Sans base (ancien écran, restauration, migration), tout ce qui diffère est écrit.
     Avec base, une partie n'est écrite que si l'écran l'a modifiée ; si un autre poste l'a modifiée entre-temps,
-    elle est signalée en conflit et laissée telle quelle. Les autres consultations ne sont jamais écrasées."""
-    parties, referentiels, interface = etat_app.decomposer(nouvel)
-    actuelles = {r['id']: r for r in cx.execute('SELECT id, ordre, version, empreinte FROM consultations').fetchall()}
+    elle est signalée en conflit et laissée telle quelle. Les autres parties ne sont jamais écrasées."""
+    consultations, referentiels, interface = etat_app.decomposer(nouvel)
+    elements, referentiels = etat_app.decomposer_listes(referentiels)
+    parties = {'c:' + cid: p for cid, p in consultations.items()}
+    parties.update(elements)
+    actuelles = _versions_actuelles(cx)
     glob = {r['cle']: r for r in cx.execute('SELECT cle, version, empreinte FROM etat_global').fetchall()}
     conflits, ecrire, supprimer = [], {}, []
 
@@ -326,22 +420,23 @@ def _etat_enregistrer(cx, nouvel, base=None, confirme=False, historiser=True):
         conflits.append(cle)
         return False
 
-    for cid, partie in parties.items():
-        if decider('c:' + cid, partie, actuelles.get(cid)):
-            ecrire[cid] = partie
-    for cid, a in actuelles.items():
-        if cid in parties:
+    for cle, contenu in parties.items():
+        if decider(cle, contenu, actuelles.get(cle)):
+            ecrire[cle] = contenu
+    for cle, a in actuelles.items():
+        if cle in parties:
             continue
-        if base is None or base.get('c:' + cid) == a['version']:
-            supprimer.append(cid)
-        elif 'c:' + cid in base:
-            conflits.append('c:' + cid)
+        if base is None or base.get(cle) == a['version']:
+            supprimer.append(cle)
+        elif cle in base:
+            conflits.append(cle)
     ecrire_ref = decider('referentiels', referentiels, glob.get('referentiels'))
 
-    if supprimer and not confirme:
+    supprimees = [c[2:] for c in supprimer if c.startswith('c:')]
+    if supprimees and not confirme:
         # Garde-fou : un état qui fait disparaître une consultation ayant des fichiers est refusé
         # (cas d'une page chargée pendant que le serveur était arrêté), sauf suppression confirmée.
-        avec_fichiers = [c for c in supprimer if cx.execute('SELECT 1 FROM documents WHERE consultation=? LIMIT 1', (c,)).fetchone()]
+        avec_fichiers = [c for c in supprimees if cx.execute('SELECT 1 FROM documents WHERE consultation=? LIMIT 1', (c,)).fetchone()]
         if avec_fichiers:
             raise HTTPException(409, 'Enregistrement refusé : il ferait disparaître la ou les consultations '
                                 + ', '.join(avec_fichiers) + '. Rechargez la page.')
@@ -353,42 +448,33 @@ def _etat_enregistrer(cx, nouvel, base=None, confirme=False, historiser=True):
             cx.execute('INSERT INTO app_state_historique(payload,updated) VALUES(?,?)', (json.dumps(ancien, ensure_ascii=False), maintenant))
             cx.execute('DELETE FROM app_state_historique WHERE id NOT IN (SELECT id FROM app_state_historique ORDER BY id DESC LIMIT 200)')
 
-    ordre_max = max([a['ordre'] for a in actuelles.values()] or [-1])
-    rang = {cid: i for i, cid in enumerate(parties)}
-    for cid, partie in ecrire.items():
-        ligne, lots, decision = etat_app.vers_ligne(partie)
-        cle = 'c:' + cid
-        version = _version_suivante(cx, cle)
-        e = etat_app.empreinte(partie)
-        cols = ['intitule', 'acheteur', 'date_limite', 'lot_libelle', 'statut', 'montant', 'avancement', 'decision',
-                'cas_autres', 'fiche', 'fiche_lots', 'contexte', 'donnees']
-        valeurs = [ligne[c] for c in cols]
-        if cid in actuelles:
-            ordre = rang[cid] if base is None else actuelles[cid]['ordre']
-            cx.execute('UPDATE consultations SET ' + ', '.join(c + '=?' for c in cols) + ', ordre=?, version=?, empreinte=?, maj=? WHERE id=?',
-                       valeurs + [ordre, version, e, maintenant, cid])
+    # ordre d'affichage : celui de l'écran pour une écriture complète, sinon les nouveautés vont en fin de liste
+    rang, ordre_max = {}, {}
+    for cle in parties:
+        p = cle.split(':', 1)[0]
+        rang[cle] = sum(1 for k in rang if k.split(':', 1)[0] == p)
+    for cle, a in actuelles.items():
+        p = cle.split(':', 1)[0]
+        ordre_max[p] = max(ordre_max.get(p, -1), a['ordre'])
+    for cle, contenu in ecrire.items():
+        prefixe, xid = cle.split(':', 1)
+        existe = cle in actuelles
+        if base is None:
+            ordre = rang[cle]
+        elif existe:
+            ordre = actuelles[cle]['ordre']
         else:
-            if base is None:
-                ordre = rang[cid]
-            else:
-                ordre_max += 1
-                ordre = ordre_max
-            cx.execute('INSERT INTO consultations(id,' + ','.join(cols) + ',ordre,version,empreinte,cree,maj) VALUES('
-                       + ','.join(['?'] * (len(cols) + 6)) + ')', [cid] + valeurs + [ordre, version, e, maintenant, maintenant])
-        cx.execute('DELETE FROM lots WHERE consultation=?', (cid,))
-        cx.executemany('INSERT INTO lots(consultation,ordre,numero,code,intitule,retenu,autres) VALUES(?,?,?,?,?,?,?)',
-                       [(cid, l['ordre'], l['numero'], l['code'], l['intitule'], l['retenu'], l['autres']) for l in lots])
-        if decision is not None:
-            derniere = cx.execute('SELECT decision, commentaire FROM decisions WHERE consultation=? ORDER BY id DESC LIMIT 1', (cid,)).fetchone()
-            if (derniere is None and (decision['decision'] or decision['commentaire'])) or \
-                    (derniere is not None and (derniere['decision'], derniere['commentaire']) != (decision['decision'], decision['commentaire'])):
-                cx.execute('INSERT INTO decisions(consultation,decision,commentaire,created) VALUES(?,?,?,?)',
-                           (cid, decision['decision'], decision['commentaire'], maintenant))
-        _archiver_version(cx, cle, version, partie, maintenant)
-    for cid in supprimer:
-        cx.execute('DELETE FROM lots WHERE consultation=?', (cid,))
-        cx.execute('DELETE FROM decisions WHERE consultation=?', (cid,))
-        cx.execute('DELETE FROM consultations WHERE id=?', (cid,))
+            ordre_max[prefixe] = ordre_max.get(prefixe, -1) + 1
+            ordre = ordre_max[prefixe]
+        version = _version_suivante(cx, cle)
+        e = etat_app.empreinte(contenu)
+        if prefixe == 'c':
+            _ecrire_consultation(cx, xid, contenu, ordre, version, e, maintenant, existe)
+        else:
+            _ecrire_element(cx, prefixe, xid, contenu, ordre, version, e, maintenant, existe)
+        _archiver_version(cx, cle, version, contenu, maintenant)
+    for cle in supprimer:
+        _supprimer_partie(cx, cle)
     for cle, contenu, versionner in (('referentiels', referentiels, ecrire_ref), ('interface', interface, None)):
         actuelle = glob.get(cle)
         e = etat_app.empreinte(contenu)
@@ -400,23 +486,55 @@ def _etat_enregistrer(cx, nouvel, base=None, confirme=False, historiser=True):
                    (cle, etat_app.canon(contenu), version, e, maintenant))
         if versionner:
             _archiver_version(cx, cle, version, contenu, maintenant)
-    versions = {'c:' + r['id']: r['version'] for r in cx.execute('SELECT id, version FROM consultations').fetchall()}
+    versions = {cle: r['version'] for cle, r in _versions_actuelles(cx).items()}
     ref = cx.execute("SELECT version FROM etat_global WHERE cle='referentiels'").fetchone()
     if ref:
         versions['referentiels'] = ref['version']
-    ecrites = ['c:' + c for c in ecrire] + ['c:' + c for c in supprimer] + (['referentiels'] if ecrire_ref else [])
+    ecrites = list(ecrire) + supprimer + (['referentiels'] if ecrire_ref else [])
     return {'ecrites': ecrites, 'conflits': conflits, 'versions': versions}
 
 
+def _fournisseur_id(cx, nom, fid=''):
+    """Identifiant de la fiche fournisseur : celui donné s'il existe, sinon la fiche de même nom (casse et espaces ignorés)."""
+    if fid and cx.execute('SELECT 1 FROM fournisseurs WHERE id=?', (fid,)).fetchone():
+        return fid
+    cible = ' '.join(str(nom or '').split()).casefold()
+    if not cible:
+        return None
+    for r in cx.execute('SELECT id, nom FROM fournisseurs').fetchall():
+        if ' '.join(str(r['nom'] or '').split()).casefold() == cible:
+            return r['id']
+    return None
+
+
+def _relier_fournisseurs(cx):
+    """Relie aux fiches fournisseurs les demandes de prix et les devis qui ne le sont pas encore."""
+    for r in cx.execute("SELECT id, fournisseur, fournisseur_id FROM demandes_prix").fetchall():
+        fid = _fournisseur_id(cx, r['fournisseur'], r['fournisseur_id'])
+        if fid and fid != r['fournisseur_id']:
+            cx.execute('UPDATE demandes_prix SET fournisseur_id=? WHERE id=?', (fid, r['id']))
+    for r in cx.execute('SELECT v.id, v.fournisseur, d.fournisseur_id AS fid FROM devis v LEFT JOIN demandes_prix d ON d.id=v.demande_id '
+                        'WHERE v.fournisseur_id IS NULL').fetchall():
+        fid = _fournisseur_id(cx, r['fournisseur'], r['fid'] or '')
+        if fid:
+            cx.execute('UPDATE devis SET fournisseur_id=? WHERE id=?', (fid, r['id']))
+
+
 def _migrer_app_state():
-    """Première ouverture après la mise à jour : l'ancien état d'un bloc (app_state) est réparti dans les tables.
-    La ligne app_state est laissée telle quelle (copie figée, plus utilisée)."""
+    """Mise à jour de la structure, sans rien perdre :
+    - première ouverture : l'ancien état d'un bloc (app_state) est réparti dans les tables (la ligne app_state reste,
+      copie figée plus utilisée) ;
+    - fournisseurs, équipe et visites encore rangés dans les référentiels : ils passent dans leurs tables ;
+    - demandes de prix et devis reliés à la fiche de leur fournisseur."""
     with LOCK, db() as cx:
-        if cx.execute('SELECT 1 FROM etat_global LIMIT 1').fetchone() or cx.execute('SELECT 1 FROM consultations LIMIT 1').fetchone():
-            return
-        row = cx.execute('SELECT payload FROM app_state WHERE id=1').fetchone()
-        if row:
-            _etat_enregistrer(cx, json.loads(row['payload']), None, confirme=True, historiser=False)
+        if not (cx.execute('SELECT 1 FROM etat_global LIMIT 1').fetchone() or cx.execute('SELECT 1 FROM consultations LIMIT 1').fetchone()):
+            row = cx.execute('SELECT payload FROM app_state WHERE id=1').fetchone()
+            if row:
+                _etat_enregistrer(cx, json.loads(row['payload']), None, confirme=True, historiser=False)
+        ref = cx.execute("SELECT contenu FROM etat_global WHERE cle='referentiels'").fetchone()
+        if ref and etat_app.decomposer_listes(json.loads(ref['contenu']))[0]:
+            _etat_enregistrer(cx, _etat_charger(cx)[0], None, confirme=True, historiser=False)
+        _relier_fournisseurs(cx)
 
 
 _migrer_app_state()
@@ -1256,7 +1374,14 @@ def sauvegarde():
 @app.get('/api/fournisseurs/export.xlsx')
 def fournisseurs_export():
     from openpyxl import Workbook
-    sup = ((get_state() or {}).get('sieSettings') or {}).get('suppliers') or []
+    with db() as cx:
+        contacts = {}
+        for c in cx.execute('SELECT * FROM fournisseur_contacts ORDER BY fournisseur_id, ordre').fetchall():
+            contacts.setdefault(c['fournisseur_id'], []).append(c)
+        sup = [{'name': f['nom'] or '', 'specialties': f['specialites'] or '', 'status': f['statut'] or '',
+                'contacts': [{'name': c['nom'] or '', 'role': c['fonction'] or '', 'email': c['email'] or '', 'phone': c['telephone'] or ''}
+                             for c in contacts.get(f['id'], [])]}
+               for f in cx.execute('SELECT * FROM fournisseurs ORDER BY ordre, id').fetchall()]
     wb = Workbook()
     ws = wb.active
     ws.title = 'Fournisseurs'
@@ -2235,8 +2360,9 @@ async def devis_importer(consultation: str, file: UploadFile = File(...), demand
     finally:
         temp.unlink(missing_ok=True)
     with LOCK, db() as cx:
-        did = cx.execute('INSERT INTO devis(consultation,lot,demande_id,fournisseur,doc_id,fichier,created) VALUES (?,?,?,?,?,?,?)',
-                         (consultation, lot, dem['id'] if dem else None, four, doc['id'], nom, timestamp())).lastrowid
+        fid = _fournisseur_id(cx, four, (dem.get('fournisseur_id') if dem else '') or '')
+        did = cx.execute('INSERT INTO devis(consultation,lot,demande_id,fournisseur,fournisseur_id,doc_id,fichier,created) VALUES (?,?,?,?,?,?,?,?)',
+                         (consultation, lot, dem['id'] if dem else None, four, fid, doc['id'], nom, timestamp())).lastrowid
         cx.executemany('INSERT INTO devis_lignes(devis_id,article_id,rang,designation,quantite,unite,pu,marque,delai,remarque,score) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
                        [(did, l['article_id'], l['rang'], l['designation'][:600], l['quantite'], l['unite'], l['pu'], l['marque'], l['delai'], l['remarque'], l['score'])
                         for l in lignes])

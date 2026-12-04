@@ -61,7 +61,8 @@ def serveur(tmp_path_factory):
     os.environ.setdefault('SIE_DATA_DIR', str(tmp_path_factory.mktemp('sie-etat')))
     import server
     with server.db() as cx:
-        for t in ('lots', 'decisions', 'consultations', 'etat_global', 'etat_versions', 'app_state_historique'):
+        for t in ('lots', 'decisions', 'consultations', 'fournisseur_contacts', 'fournisseurs', 'utilisateurs', 'visiteurs',
+                  'etat_global', 'etat_versions', 'app_state_historique'):
             cx.execute('DELETE FROM ' + t)
     return server
 
@@ -158,3 +159,81 @@ def test_migration_depuis_l_ancien_etat(serveur):
                    (json.dumps(_etat_type()),))
     serveur._migrer_app_state()
     assert etat.canon(_get(serveur)[0]) == etat.canon(_etat_type())
+
+
+@pytest.mark.parametrize('ref', [
+    {}, {'sieSettings': {}}, _etat_type(),
+    {'sieSettings': {'suppliers': [{'id': 'F1', 'name': 'A', 'contacts': [{'id': 'c', 'name': 'N', 'x': 1}, {'phone': 3}]},
+                                   {'id': 'F2', 'contacts': 'texte'}, {'id': 'F1', 'name': 'doublon'}, {'name': 'sans id'}],
+                     'users': [{'id': 'U1', 'first': 'Sami', 'last': 'G', 'login': 'sg'}], 'visitors': [], 'entreprise': {'ca': [1]}}},
+])
+def test_listes_sans_perte(ref):
+    # (les éléments sans identifiant ou en double, que l'interface ne crée pas, sont replacés en fin de liste)
+    elements, reste = etat.decomposer_listes(ref)
+    reconstruits = {}
+    for cle, el in elements.items():
+        p, xid = cle.split(':', 1)
+        ligne, enfants = etat.element_vers_ligne(p, el)
+        reconstruits[cle] = etat.element_depuis_ligne(p, xid, ligne, enfants)
+    assert etat.canon(etat.assembler_listes(reconstruits, reste)) == etat.canon(ref)
+
+
+def _avec_referentiels():
+    e = _etat_type()
+    e['sieSettings'] = {'suppliers': [
+        {'id': 'F1', 'name': 'Lumi Distribution', 'specialties': 'Éclairage', 'status': 'Actif',
+         'contacts': [{'id': 'F1c', 'name': 'Claire', 'role': 'Devis', 'email': 'c@x.test', 'phone': ''}]},
+        {'id': 'F2', 'name': 'Câbles & Co', 'specialties': 'Câbles', 'status': 'Actif', 'contacts': []}],
+        'users': [{'id': 'U1', 'first': 'Sami', 'last': 'G', 'login': 'sguessoum', 'role': 'Chargé d’affaires', 'status': 'Actif'}],
+        'visitors': [], 'entreprise': {'raison': 'SIE'}}
+    return e
+
+
+def test_fournisseurs_en_tables_et_deux_postes(serveur):
+    _put(serveur, _avec_referentiels())
+    with serveur.db() as cx:
+        assert [r['nom'] for r in cx.execute('SELECT nom FROM fournisseurs ORDER BY ordre')] == ['Lumi Distribution', 'Câbles & Co']
+        assert cx.execute("SELECT email FROM fournisseur_contacts WHERE fournisseur_id='F1'").fetchone()['email'] == 'c@x.test'
+        assert cx.execute("SELECT identifiant FROM utilisateurs WHERE id='U1'").fetchone()['identifiant'] == 'sguessoum'
+    a, va = _get(serveur)
+    b, vb = _get(serveur)
+    assert 'f:F1' in va and 'u:U1' in va
+    a['sieSettings']['suppliers'][0]['contacts'][0]['phone'] = '01 02'       # A : contact de F1
+    assert _put(serveur, a, va)['ecrites'] == ['f:F1']
+    b['sieSettings']['suppliers'].append({'id': 'F3', 'name': 'Nouveau', 'contacts': []})   # B : nouveau fournisseur
+    b['sieSettings']['entreprise']['raison'] = 'S.I.E'                                     # et réglage entreprise
+    r = _put(serveur, b, vb)
+    assert sorted(r['ecrites']) == ['f:F3', 'referentiels'] and not r['conflits']
+    final, _ = _get(serveur)
+    s = final['sieSettings']
+    assert [f['id'] for f in s['suppliers']] == ['F1', 'F2', 'F3'] and s['suppliers'][0]['contacts'][0]['phone'] == '01 02'
+    assert s['entreprise']['raison'] == 'S.I.E'
+    b['sieSettings']['suppliers'][0]['name'] = 'Autre nom'                    # B modifie F1 avec une copie périmée
+    assert 'f:F1' in _put(serveur, b, r['versions'] | {'f:F1': vb['f:F1']})['conflits']
+
+
+def test_devis_relies_a_la_fiche_fournisseur(serveur):
+    _put(serveur, _avec_referentiels())
+    with serveur.db() as cx:
+        cx.execute("DELETE FROM devis WHERE consultation='ZREL'")
+        cx.execute("INSERT INTO devis(consultation,lot,fournisseur,created) VALUES('ZREL','3','  lumi   DISTRIBUTION ','2026')")
+        cx.execute("INSERT INTO devis(consultation,lot,fournisseur,created) VALUES('ZREL','3','Inconnu SARL','2026')")
+        serveur._relier_fournisseurs(cx)
+        assert [r['fournisseur_id'] for r in cx.execute("SELECT fournisseur_id FROM devis WHERE consultation='ZREL' ORDER BY id")] == ['F1', None]
+        cx.execute("DELETE FROM devis WHERE consultation='ZREL'")
+
+
+def test_migration_des_referentiels_deja_dans_etat_global(serveur):
+    # base mise à jour à l'étape précédente : fournisseurs encore dans le JSON des référentiels
+    e = _avec_referentiels()
+    _put(serveur, {k: v for k, v in e.items() if k != 'sieSettings'})
+    with serveur.db() as cx:
+        cx.execute("UPDATE etat_global SET contenu=? WHERE cle='referentiels'",
+                   (etat.canon({**json.loads(cx.execute("SELECT contenu FROM etat_global WHERE cle='referentiels'").fetchone()['contenu']),
+                                'sieSettings': e['sieSettings']}),))
+    serveur._migrer_app_state()
+    with serveur.db() as cx:
+        assert cx.execute('SELECT COUNT(*) AS n FROM fournisseurs').fetchone()['n'] == 2
+        assert 'suppliers' not in json.loads(cx.execute("SELECT contenu FROM etat_global WHERE cle='referentiels'").fetchone()['contenu'])['sieSettings'] or \
+            json.loads(cx.execute("SELECT contenu FROM etat_global WHERE cle='referentiels'").fetchone()['contenu'])['sieSettings']['suppliers'] == []
+    assert etat.canon(_get(serveur)[0]) == etat.canon(e)

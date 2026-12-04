@@ -201,3 +201,101 @@ def depuis_ligne(cid, ligne, lots):
     if ligne['contexte'] is not None:
         magasins.setdefault('sieContexts', {})[cid] = json.loads(ligne['contexte'])
     return {'cas': cas, 'magasins': magasins}
+
+
+# ------------------------------------------------------------------------------- référentiels rangés en lignes
+# Listes de sieSettings stockées une ligne par élément (clé de partie « <préfixe>:<id> »).
+LISTES = {
+    'f': {'chemin': ('sieSettings', 'suppliers'), 'table': 'fournisseurs',
+          'champs': {'name': 'nom', 'specialties': 'specialites', 'status': 'statut'},
+          'enfants': {'cle': 'contacts', 'table': 'fournisseur_contacts', 'parent': 'fournisseur_id',
+                      'champs': {'id': 'contact_id', 'name': 'nom', 'role': 'fonction', 'email': 'email', 'phone': 'telephone'}}},
+    'u': {'chemin': ('sieSettings', 'users'), 'table': 'utilisateurs',
+          'champs': {'last': 'nom', 'first': 'prenom', 'company': 'societe', 'email': 'email', 'login': 'identifiant',
+                     'windows': 'compte_windows', 'role': 'fonction', 'status': 'statut'}},
+    'v': {'chemin': ('sieSettings', 'visitors'), 'table': 'visiteurs',
+          'champs': {'name': 'nom', 'role': 'fonction', 'phone': 'telephone', 'email': 'email', 'zones': 'zones', 'status': 'statut'}},
+}
+
+
+def decomposer_listes(referentiels):
+    """Sort des référentiels les éléments des listes (fournisseurs, équipe, visites) ayant un identifiant unique.
+    Renvoie ({clé de partie: élément} dans l'ordre, référentiels restants). Les éléments sans identifiant restent sur place."""
+    referentiels = copy.deepcopy(referentiels)
+    elements = {}
+    for prefixe, spec in LISTES.items():
+        conteneur = _conteneur(referentiels, spec['chemin'][:-1])
+        liste = conteneur.get(spec['chemin'][-1]) if conteneur is not None else None
+        if not isinstance(liste, list):
+            continue
+        restants, vus = [], set()
+        for x in liste:
+            xid = x.get('id') if isinstance(x, dict) else None
+            if isinstance(xid, str) and xid and xid not in vus:
+                vus.add(xid)
+                elements[prefixe + ':' + xid] = x
+            else:
+                restants.append(x)
+        conteneur[spec['chemin'][-1]] = restants
+    return elements, referentiels
+
+
+def assembler_listes(elements, referentiels):
+    """elements : {clé de partie: élément} dans l'ordre d'affichage."""
+    referentiels = copy.deepcopy(referentiels)
+    for prefixe, spec in LISTES.items():
+        les_miens = [copy.deepcopy(v) for k, v in elements.items() if k.split(':', 1)[0] == prefixe]
+        if not les_miens:
+            continue
+        obj = referentiels
+        for cle in spec['chemin'][:-1]:
+            obj = obj.setdefault(cle, {})
+        restants = obj.get(spec['chemin'][-1]) if isinstance(obj.get(spec['chemin'][-1]), list) else []
+        obj[spec['chemin'][-1]] = les_miens + restants
+    return referentiels
+
+
+def _vers_colonnes(objet, champs):
+    o = dict(objet)
+    ligne = {col: (o.pop(cle) if isinstance(o.get(cle), str) else None) for cle, col in champs.items()}
+    return ligne, o
+
+
+def _depuis_colonnes(ligne, champs, autres):
+    o = {}
+    for cle, col in champs.items():
+        if ligne[col] is not None:
+            o[cle] = ligne[col]
+    o.update(autres)
+    return o
+
+
+def element_vers_ligne(prefixe, element):
+    """Élément → (colonnes, enfants [dict])."""
+    spec = LISTES[prefixe]
+    e = dict(element)
+    e.pop('id')
+    ligne, autres = _vers_colonnes(e, spec['champs'])
+    enfants = []
+    ligne['enfants_table'] = 0
+    sp = spec.get('enfants')
+    if sp and isinstance(autres.get(sp['cle']), list) and all(isinstance(x, dict) for x in autres[sp['cle']]):
+        for i, x in enumerate(autres.pop(sp['cle'])):
+            col, reste = _vers_colonnes(x, sp['champs'])
+            col['ordre'] = i
+            col['autres'] = canon(reste)
+            enfants.append(col)
+        ligne['enfants_table'] = 1
+    ligne['autres'] = canon(autres)
+    return ligne, enfants
+
+
+def element_depuis_ligne(prefixe, xid, ligne, enfants):
+    spec = LISTES[prefixe]
+    e = {'id': xid}
+    e.update(_depuis_colonnes(ligne, spec['champs'], json.loads(ligne['autres'] or '{}')))
+    sp = spec.get('enfants')
+    if sp and ligne['enfants_table']:
+        e[sp['cle']] = [_depuis_colonnes(x, sp['champs'], json.loads(x['autres'] or '{}'))
+                        for x in sorted(enfants, key=lambda x: x['ordre'])]
+    return e
