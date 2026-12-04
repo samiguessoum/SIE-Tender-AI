@@ -45,7 +45,7 @@ function pfPrixVerif(id,dv,arts){
   <td class="right nowrap">${l.quantite==null?'—':pfNb(l.quantite)} ${esc(l.unite||'')}</td>
   <td><input class="field pf-cell" inputmode="decimal" value="${l.pu==null?'':pfNb(l.pu,4)}" placeholder="—" onchange="pfPrixLigne(${l.id},{pu:this.value})"></td>
   <td><select class="field pf-prix-art" onchange="pfPrixLigne(${l.id},{article_id:this.value||null})"><option value="">— non rattachée —</option>${opts.replace(`value="${l.article_id}"`,`value="${l.article_id}" selected`)}</select></td>
-  <td>${pfPrixScore(l)}</td></tr>`).join('');
+  <td class="nowrap">${pfPrixScore(l)}${l.article_id&&l.rattachement!=='manuel'&&l.score<0.8?` <button class="btn sm" title="Le rattachement est juste" onclick="pfPrixLigne(${l.id},{article_id:${l.article_id}})">✓</button>`:''}</td></tr>`).join('');
  const nv=dv.lignes.filter(l=>!l.article_id||(l.rattachement!=='manuel'&&l.score<0.8)).length;
  return pfCarte(`Vérifier le devis — ${esc(dv.fournisseur)}`,`${esc(dv.fichier)} · ${dv.lignes.length} ligne(s) lue(s) · ${dv.rattachees} rattachée(s)${nv?` · <b>${nv} à vérifier</b>`:''}. Corrigez l’article ou le prix si besoin : la correction est enregistrée aussitôt.`,
   `<a class="btn sm" href="/api/files/${encodeURIComponent(id)}/${dv.doc_id}/download?inline=1" target="_blank">Ouvrir le devis</a><button class="btn sm ghost" onclick="pfPrix.ouvert=null;render()">Fermer</button>`,
@@ -90,7 +90,7 @@ function pfPrixV2(){
  let vis=arts.filter(a=>(!mots.length||mots.every(m=>n(a.designation+' '+a.section).includes(m)))&&(pfPrix.filtre===''||(pfPrix.filtre==='sans'?a.prix_fournisseur==null:pfPrix.filtre==='offres'?offres[a.id]:(offres[a.id]||[]).length>1)));
  const T=pfPrix.tri,cmp=(a,b)=>a.localeCompare(b,'fr');
  if(T==='alpha')vis=[...vis].sort((a,b)=>cmp(a.designation,b.designation));
- else if(T==='fournisseur')vis=[...vis].sort((a,b)=>cmp(a.fournisseur||'~',b.fournisseur||'~')||a.ordre-b.ordre);
+ else if(T==='fournisseur')vis=[...vis].sort((a,b)=>(a.prix_fournisseur==null)-(b.prix_fournisseur==null)||cmp(a.fournisseur||'',b.fournisseur||'')||a.ordre-b.ordre);
  else if(T==='famille')vis=[...vis].sort((a,b)=>cmp(a.famille,b.famille)||a.ordre-b.ordre);
  const groupe=a=>T==='section'?(a.section||'Sans section'):T==='fournisseur'?(a.fournisseur?'Retenu chez '+a.fournisseur:'Sans prix retenu'):T==='famille'?a.famille:null;
  let g0=null;
