@@ -22,3 +22,8 @@ venv/
 
 # DCE de test déposés localement (confidentiels)
 DCE_TEST/
+
+# Installation Docker : réglages (mots de passe, clé IA) et données locales
+.env
+donnees/
+donnees-docker/
