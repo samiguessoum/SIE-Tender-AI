@@ -106,7 +106,7 @@ function pfChiffrageV2(){
   if(a.section!==section){section=a.section;h+=`<tr class="pf-sec"><td colspan="11">${esc(section||'Sans section')}</td></tr>`}
   return h+`<tr data-art="${a.id}" class="${c.total==null?'pf-incomplet':''}">
    <td class="muted nowrap">${esc(a.numero||'')}</td>
-   <td class="pf-des"><div>${esc(a.designation)}</div><span class="pf-fam">${esc(a.famille)}</span>${a.origine!=='dpgf'?` <span class="badge gray">${a.origine==='saisie'?'ajouté':esc(a.origine)}</span>`:''}</td>
+   <td class="pf-des"><div>${esc(a.designation)}</div><span class="pf-fam">${esc(a.famille)}</span>${a.origine!=='dpgf'?` <span class="badge ${a.origine==='ia'?'amber':'gray'}" title="${pfAttr(a.commentaire||'')}">${{saisie:'ajouté',ia:'du CCTP (IA)','métré':'du métré SIE'}[a.origine]||esc(a.origine)}</span>`:''}</td>
    <td class="center">${esc(a.unite||'')}</td>
    <td class="right muted">${a.qte_dce==null?'—':pfNb(a.qte_dce)}</td>
    <td>${champ(a,'qte_sie',a.qte_dce==null?'à métrer':pfNb(a.qte_dce))}</td><td data-c="ecart">${pfChifEcart(c)}</td>
@@ -194,5 +194,31 @@ pfChiffrageV2=function(){
   `<a class="btn sm" href="/api/chiffrage/${encodeURIComponent(id)}/export.xlsx?lot=${encodeURIComponent(lot)}">↓ Exporter le lot en Excel</a>`,`<div class="card-body">${pfChifImportCarte(id)}</div>`);
  const i=html.indexOf('<section class="card pf-card ">',html.indexOf('Paramètres de prix'));
  return i>0?html.slice(0,i)+carte+html.slice(i):html+carte;
+};
+PF_VUES.metres=pfChiffrageV2;
+
+
+// ---- IA : ouvrages demandés par le CCTP sans article dans la DPGF (à ajouter au chiffrage après vérification)
+PF_IA_SECTIONS.articles_manquants=[['manquants','Demandé par le CCTP, sans article dans la DPGF']];
+async function pfChifAjouterIA(lot,texte,src){
+ const id=sieCurrentId();
+ try{pfChif.donnees[id]=await sieJson('/api/chiffrage/'+encodeURIComponent(id)+'/articles',{method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({lot,designation:texte,unite:'',section:'Ajouts : absents de la DPGF',commentaire:'Demandé par le CCTP'+(src?' ('+src+')':''),origine:'ia'})});
+  toast('Article ajouté au chiffrage, à quantifier.');render()}catch(e){alert(e.message)}
+}
+const pfChiffrageV3Base=pfChiffrageV2;
+pfChiffrageV2=function(){
+ let html=pfChiffrageV3Base();const id=sieCurrentId();const d=pfChif.donnees[id];
+ if(!d||d.erreur)return html;
+ const lot=pfChif.lot[id]??'';if(!d.articles.some(a=>(a.lot||'')===lot&&a.origine==='dpgf'))return html;
+ let bloc=pfIABloc('articles_manquants',lot,'Comparer le CCTP et la DPGF avec l’IA');
+ // bouton « Ajouter » devant chaque ouvrage proposé
+ const r=pfIALect[id+'|articles_manquants|'+(lot||'')];
+ if(r&&r.resultat){const deja=new Set(d.articles.filter(a=>a.origine==='ia').map(a=>a.designation));
+  (r.resultat.manquants||[]).forEach(x=>{const s=(x.sources||[])[0],ref=s?String(s.source).split('/').pop()+' p. '+s.page:'';
+   const b=deja.has(x.texte)?'<span class="badge green">ajouté</span>':`<button class="btn sm" onclick="pfChifAjouterIA(${pfJs(lot)},${pfJs(x.texte)},${pfJs(ref)})">＋ Ajouter</button>`;
+   bloc=bloc.replace(esc(x.texte)+' ',esc(x.texte)+' '+b+' ')})}
+ const carte=pfCarte('Ouvrages du CCTP absents de la DPGF','L’IA compare les désignations de la DPGF (sans prix ni quantités SIE) aux extraits du CCTP du lot. Chaque ouvrage proposé renvoie à sa page ; l’ajouter au chiffrage reste un choix de SIE.','',`<div class="card-body">${bloc}</div>`);
+ return html+carte;
 };
 PF_VUES.metres=pfChiffrageV2;

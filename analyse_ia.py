@@ -65,6 +65,28 @@ Chaque élément est un objet {"texte": "consigne courte et précise", "sources"
 - contenu_attendu : ce que l'acheteur veut lire, critère par critère (ce qui sera apprécié).
 N'écris rien qui ne soit pas dans les extraits ; si une liste n'a rien, laisse-la vide.""",
     },
+    'articles_manquants': {
+        'titre': 'Ouvrages du CCTP absents de la DPGF',
+        'types': ('CCTP', 'CCTC'),
+        'requetes': [
+            "le présent lot comprend la fourniture et la pose de",
+            "il sera prévu il est prévu l'entreprise devra prévoir fournir et poser",
+            "tableau armoire coffret alimentation de",
+            "éclairage luminaires blocs autonomes",
+            "détection incendie déclencheurs diffuseurs alarme",
+            "câblage VDI prises baie brassage fibre",
+            "contrôle d'accès intrusion vidéosurveillance interphonie",
+            "GTB comptage supervision",
+            "essais mise en service DOE formation maintenance",
+        ],
+        'k': 4,
+        'consigne': """On te donne (1) la liste des articles de la DPGF (décomposition du prix) du lot, et (2) des extraits du CCTP du même lot.
+Relève les ouvrages, équipements ou prestations que le CCTP demande explicitement au lot et qui n'ont AUCUN article correspondant dans la DPGF.
+Ne signale pas ce qui est couvert par un article, même formulé autrement ou regroupé (ex. « ensemble », « y compris »).
+Réponds UNIQUEMENT en JSON valide, sans texte autour, au format :
+{"manquants": [{"texte": "ouvrage demandé par le CCTP, avec la quantité si l'extrait la donne", "sources": ["S4"]}]}
+Au plus 15 éléments, les plus coûteux d'abord. Liste vide si tout est couvert.""",
+    },
     'qr_lot': {
         'titre': 'Questions-réponses du lot',
         'types': ('QR',),
@@ -103,7 +125,7 @@ def selectionner(tache: str, inventaire: list[dict], lot: str | None, pages_de, 
                 break
         return extraits
     pieces = [e for e in inventaire if e['type'] in t['types'] and not e.get('doublon_de') and not e.get('ancienne_version')]
-    if tache == 'fiche_lot' and lot:
+    if tache in ('fiche_lot', 'articles_manquants') and lot:
         propres = [e for e in pieces if str(e.get('lot') or '') == lot]
         pieces = propres or [e for e in pieces if not e.get('lot')]
     extraits = []
@@ -130,15 +152,16 @@ def selectionner(tache: str, inventaire: list[dict], lot: str | None, pages_de, 
     return sortie
 
 
-def demande(tache: str, extraits: list[dict], lot: str | None, intitule_lot: str = '') -> str:
+def demande(tache: str, extraits: list[dict], lot: str | None, intitule_lot: str = '', contexte: str = '') -> str:
     blocs = [f"[S{i}] {e['source'].rsplit('/', 1)[-1]} — page {e['page']}\n{e['texte']}" for i, e in enumerate(extraits, 1)]
     tete = f"Lot concerné : {lot} {intitule_lot}".strip() if lot else 'Marché non alloti ou lot non précisé.'
-    return f"{tete}\n\n{TACHES[tache]['consigne']}\n\nEXTRAITS :\n\n" + '\n\n'.join(blocs)
+    ctx = f"\n\nARTICLES DE LA DPGF (désignations seules) :\n{contexte}" if contexte else ''
+    return f"{tete}\n\n{TACHES[tache]['consigne']}{ctx}\n\nEXTRAITS DU CCTP :\n\n" + '\n\n'.join(blocs)
 
 
-def empreinte(tache: str, extraits: list[dict], lot: str | None, modele: str) -> str:
+def empreinte(tache: str, extraits: list[dict], lot: str | None, modele: str, contexte: str = '') -> str:
     h = hashlib.sha256()
-    h.update(json.dumps([tache, lot, modele, [(e['source'], e['page'], e['texte']) for e in extraits]], ensure_ascii=False).encode())
+    h.update(json.dumps([tache, lot, modele, contexte, [(e['source'], e['page'], e['texte']) for e in extraits]], ensure_ascii=False).encode())
     return h.hexdigest()
 
 
@@ -205,11 +228,13 @@ def _equivalent_admis(marque: str, texte: str, cites: str) -> bool:
     return bool(meilleure and re.search(r"ou (?:techniquement )?[ée]quivalent", meilleure, re.I))
 
 
-def executer(fournisseur, tache: str, extraits: list[dict], lot: str | None, intitule_lot: str = '') -> dict:
+def executer(fournisseur, tache: str, extraits: list[dict], lot: str | None, intitule_lot: str = '', contexte: str = '') -> dict:
     if not extraits:
-        raise ValueError({'fiche_lot': "Aucun CCTP lisible pour ce lot.", 'regles_memoire': "Aucun RC ni cadre de réponse lisible.",
+        raise ValueError({'fiche_lot': "Aucun CCTP lisible pour ce lot.", 'articles_manquants': "Aucun CCTP lisible pour ce lot.", 'regles_memoire': "Aucun RC ni cadre de réponse lisible.",
                           'qr_lot': "Aucune question-réponse pour ce lot."}[tache])
-    texte_demande = demande(tache, extraits, lot, intitule_lot)
+    if tache == 'articles_manquants' and not contexte:
+        raise ValueError("Reprendre d'abord les articles de la DPGF dans Chiffrage & métrés.")
+    texte_demande = demande(tache, extraits, lot, intitule_lot, contexte)
     r = fournisseur.generer(SYSTEME, texte_demande)
     try:
         donnees = _json(r['texte'])

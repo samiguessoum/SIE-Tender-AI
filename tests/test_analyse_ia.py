@@ -87,3 +87,15 @@ def test_equivalent_d_une_autre_phrase_ignore():
                                            {'texte': 'TGBT : Schneider, Legrand, ABB.', 'sources': ['S1']}]})
     m = I.executer(Faux(rep), 'fiche_lot', ex, '7')['resultat']['marques_imposees']
     assert 'alerte' not in m[0] and 'alerte' in m[1]
+
+
+def test_articles_manquants_envoie_les_designations_sans_prix():
+    ex = I.selectionner('articles_manquants', INVENTAIRE, '6', pages_de)
+    f = Faux(json.dumps({'manquants': [{'texte': '120 blocs autonomes d’éclairage de sécurité', 'sources': ['S1']}]}))
+    r = I.executer(f, 'articles_manquants', ex, '6', '', contexte='- TGBT Schneider Prisma\n- Essais COPREC')
+    assert r['resultat']['manquants'][0]['texte'].startswith('120 blocs') and 'ARTICLES DE LA DPGF' in f.demandes[0]
+    try:
+        I.executer(f, 'articles_manquants', ex, '6', '')
+        assert False
+    except ValueError:
+        pass

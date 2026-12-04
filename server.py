@@ -1449,9 +1449,15 @@ async def ia_analyse(consultation: str, tache: str, request: Request):
     extraits = analyse_ia.selectionner(tache, resultat.get('inventaire') or [], lot, pages_de, qr, lots_qr)
     intitule = next((l.get('intitule') or '' for l in (resultat['fiche'].get('lots') or {}).get('valeur') or []
                      if str(l.get('code') or '') == str(lot or '')), '')
+    contexte = ''
+    if tache == 'articles_manquants':
+        # désignations seules (jamais de prix ni de quantités SIE)
+        with db() as cx:
+            contexte = '\n'.join('- ' + r['designation'][:160] for r in cx.execute(
+                "SELECT designation FROM articles WHERE consultation=? AND lot=? AND origine='dpgf' ORDER BY ordre", (consultation, lot or '')).fetchall())[:14000]
     fournisseur = _ia()
     modele = getattr(fournisseur, 'modele', '') if fournisseur else ''
-    empreinte = analyse_ia.empreinte(tache, extraits, lot, modele)
+    empreinte = analyse_ia.empreinte(tache, extraits, lot, modele, contexte)
     if not forcer:
         with db() as cx:
             r = cx.execute('SELECT resultat, created FROM ia_analyses WHERE consultation=? AND tache=? AND lot=? AND empreinte=? ORDER BY id DESC LIMIT 1',
@@ -1461,7 +1467,7 @@ async def ia_analyse(consultation: str, tache: str, request: Request):
     if fournisseur is None:
         raise HTTPException(503, "IA non configurée : ajouter OPENAI_API_KEY dans ~/SIE_data/ia.env puis relancer.")
     try:
-        sortie = await asyncio.to_thread(analyse_ia.executer, fournisseur, tache, extraits, lot, intitule)
+        sortie = await asyncio.to_thread(analyse_ia.executer, fournisseur, tache, extraits, lot, intitule, contexte)
     except ValueError as exc:
         raise HTTPException(409, str(exc))
     except RuntimeError as exc:
