@@ -237,3 +237,92 @@ def test_migration_des_referentiels_deja_dans_etat_global(serveur):
         assert 'suppliers' not in json.loads(cx.execute("SELECT contenu FROM etat_global WHERE cle='referentiels'").fetchone()['contenu'])['sieSettings'] or \
             json.loads(cx.execute("SELECT contenu FROM etat_global WHERE cle='referentiels'").fetchone()['contenu'])['sieSettings']['suppliers'] == []
     assert etat.canon(_get(serveur)[0]) == etat.canon(e)
+
+
+# ------------------------------------------------------------------------------------------------ intégrité
+class _Req:
+    def __init__(self, corps):
+        self.corps = corps
+
+    async def json(self):
+        return self.corps
+
+
+def _corriger(server, code, cle):
+    import asyncio
+    return asyncio.run(server.integrite_corriger(_Req({'code': code, 'cle': cle})))
+
+
+def test_lots_gardent_leur_identifiant(serveur):
+    _put(serveur, _etat_type())
+    with serveur.db() as cx:
+        avant = {r['code']: r['id'] for r in cx.execute("SELECT id, code FROM lots WHERE consultation='MX'")}
+    e, v = _get(serveur)
+    lots = e['state']['fiches']['MX']['lots']
+    lots.reverse()                                       # ordre inversé, lot 3 renommé, un lot ajouté
+    lots[1]['intitule'] = 'Électricité CFO/CFA'
+    lots.append({'numero': 'Lot 9', 'code': 'L9', 'intitule': 'Nouveau', 'retenu': False})
+    e['fiches']['MX'] = e['state']['fiches']['MX']
+    _put(serveur, e, v)
+    with serveur.db() as cx:
+        apres = {r['code']: r['id'] for r in cx.execute("SELECT id, code FROM lots WHERE consultation='MX'")}
+    assert apres['L3'] == avant['L3'] and apres['L4'] == avant['L4'] and 'L9' in apres
+
+
+def test_suppression_complete_d_une_consultation(serveur):
+    _put(serveur, _etat_type())
+    with serveur.db() as cx:
+        cx.execute("INSERT INTO articles(consultation,lot,ordre,designation,updated) VALUES('TF','3',1,'Câble','2026')")
+        cx.execute("INSERT INTO plannings(consultation,lot,duree,updated) VALUES('TF','3',10,'2026')")
+    (serveur.FILES / 'TF').mkdir(parents=True, exist_ok=True)
+    (serveur.FILES / 'TF' / 'x').write_bytes(b'x')
+    with pytest.raises(serveur.HTTPException):
+        serveur.consultation_supprimer('TF', confirmation='autre')
+    r = serveur.consultation_supprimer('TF', confirmation='TF')
+    assert r['supprime']['articles'] == 1 and r['supprime']['plannings'] == 1
+    assert not (serveur.FILES / 'TF').exists()
+    e, v = _get(serveur)
+    assert [c['id'] for c in e['state']['newCases']] == ['MX'] and 'TF' not in e['sieContexts'] and 'c:TF' not in v
+    with serveur.db() as cx:
+        assert cx.execute("SELECT COUNT(*) AS n FROM lots WHERE consultation='TF'").fetchone()['n'] == 0
+
+
+def test_controle_d_integrite_et_corrections(serveur):
+    _put(serveur, _avec_referentiels())
+    with serveur.db() as cx:
+        for t in ('articles', 'demandes_prix', 'devis', 'documents'):
+            cx.execute(f"DELETE FROM {t} WHERE consultation IN ('MX','ZORPH')")
+        cx.execute("INSERT INTO articles(consultation,lot,ordre,designation,updated) VALUES('ZORPH','1',1,'Reste','2026')")
+        cx.execute("INSERT INTO articles(consultation,lot,ordre,designation,updated) VALUES('MX','7',1,'Lot inconnu','2026')")
+        did = cx.execute("INSERT INTO demandes_prix(consultation,lot,fournisseur_id,fournisseur,created,updated) "
+                         "VALUES('MX','L3','DISPARU','Azertop','2026','2026')").lastrowid
+        cx.execute("INSERT INTO documents(id,consultation,category,relpath,filename,storepath,size,sha256,created) "
+                   "VALUES('zmanque','MX','dce','RC.pdf','RC.pdf','MX/zmanque',1,'s','2026')")
+    groupes = {g['code']: g for g in serveur.integrite()['groupes']}
+    assert 'ZORPH' in [e['cle'] for e in groupes['consultation_absente']['elements']]
+    assert any(e['cle'] == 'MX|articles|7' for e in groupes['lot_inconnu']['elements'])
+    assert f'demande|{did}' in [e['cle'] for e in groupes['fournisseur_introuvable']['elements']]
+    assert 'zmanque' in [e['cle'] for e in groupes['fichier_manquant']['elements']]
+    assert _corriger(serveur, 'consultation_absente', 'ZORPH')['corrige'] == {'articles': 1}
+    _corriger(serveur, 'fournisseur_introuvable', f'demande|{did}')
+    _corriger(serveur, 'fichier_manquant', 'zmanque')
+    with pytest.raises(serveur.HTTPException):
+        _corriger(serveur, 'lot_inconnu', 'MX|articles|7')            # signalé seulement, jamais corrigé d'office
+    groupes = {g['code']: g for g in serveur.integrite()['groupes']}
+    assert not groupes['consultation_absente']['elements'] or 'ZORPH' not in [e['cle'] for e in groupes['consultation_absente']['elements']]
+    assert not any(e['cle'] == f'demande|{did}' for e in groupes['fournisseur_introuvable']['elements'])
+    with serveur.db() as cx:
+        assert cx.execute('SELECT fournisseur FROM demandes_prix WHERE id=?', (did,)).fetchone()['fournisseur'] == 'Azertop'
+        cx.execute("DELETE FROM articles WHERE consultation='MX'")
+        cx.execute('DELETE FROM demandes_prix WHERE id=?', (did,))
+
+
+def test_chemins_de_fichiers_relatifs(serveur):
+    import pathlib
+    src = pathlib.Path(serveur.TEMP) / 'essai.txt'
+    src.write_bytes(b'abc')
+    row = serveur.record_document('MX', 'dce', 'DCE/essai.txt', src)
+    with serveur.db() as cx:
+        d = cx.execute('SELECT * FROM documents WHERE id=?', (row['id'],)).fetchone()
+        assert d['storepath'] == f"MX/{row['id']}" and serveur._chemin(d).read_bytes() == b'abc'
+        cx.execute('DELETE FROM documents WHERE id=?', (row['id'],))

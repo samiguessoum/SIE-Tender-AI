@@ -26,6 +26,15 @@ A_VERIFIER = 'À vérifier'
 # --------------------------------------------------------------------------- outils texte
 
 
+
+# Dossier des fichiers importés : documents.storepath y est relatif (« <consultation>/<id> »). Réglé par le serveur.
+RACINE_FICHIERS = None
+
+
+def chemin_fichier(doc) -> Path:
+    p = Path(doc['storepath'])
+    return p if p.is_absolute() or RACINE_FICHIERS is None else Path(RACINE_FICHIERS) / p
+
 def sans_accents(s: str) -> str:
     return ''.join(c for c in unicodedata.normalize('NFD', s) if unicodedata.category(c) != 'Mn')
 
@@ -370,7 +379,7 @@ class Lecteur:
                 return json.loads(f.read_text('utf-8'))
             except ValueError:
                 pass
-        pages = pages_texte(Path(doc['storepath']), doc['filename'])
+        pages = pages_texte(chemin_fichier(doc), doc['filename'])
         if f:
             f.write_text(json.dumps(pages, ensure_ascii=False), 'utf-8')
         return pages

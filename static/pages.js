@@ -24,14 +24,14 @@ async function pfSupprimerConsultation(i){
  if(prompt(`Pour confirmer, saisissez la référence ${c.id} :`)!==c.id){toast('Suppression annulée.');return}
  pfOccupe.suppression=true;render();
  try{
-  for(const f of fichiers)await sieApi('/api/files/'+encodeURIComponent(c.id)+'/'+f.id,{method:'DELETE'});
+  // le serveur efface la consultation, toutes ses données de travail et ses fichiers, puis on aligne l'écran
+  await sieApi('/api/consultations/'+encodeURIComponent(c.id)+'?confirmation='+encodeURIComponent(c.id),{method:'DELETE'});
   for(const arr of [cases,state.newCases]){const k=arr.findIndex(x=>x.id===c.id);if(k>=0)arr.splice(k,1)}
   for(const store of [sieContexts,state.fiches,metresStore,state.dceImports,sieMemoSettings,sieMemoActiveLot,sieAnalyses,sieDpgfA,sieControle,sieFileCache])if(store)delete store[c.id];
   for(const k of Object.keys(sieMemoStore))if(k.startsWith(c.id+'::'))delete sieMemoStore[k];
+  delete sieVersions['c:'+c.id];
   state.selected=0;const n=pfCas();if(n)sieLoadContext(n.id);
-  const r=await fetch('/api/state',{method:'PUT',headers:{'Content-Type':'application/json','X-SIE-Suppression':'confirmee'},body:sieCorps()});
-  if(!r.ok)throw new Error((await r.json().catch(()=>({}))).detail||r.statusText);
-  sieMajVersions(await r.json().catch(()=>null));
+  await siePersist();
   delete pfResume[c.id];toast('Consultation '+c.id+' supprimée.');
  }catch(e){alert('Suppression incomplète : '+e.message)}
  pfOccupe.suppression=false;render();

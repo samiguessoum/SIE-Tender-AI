@@ -52,6 +52,14 @@ LOCK = threading.RLock()
 app = FastAPI(title='SIE Tender Intelligence (prototype local)', version='1.0')
 
 
+analyse_dce.RACINE_FICHIERS = FILES
+
+
+def _chemin(doc) -> Path:
+    """Emplacement réel d'un fichier importé (documents.storepath est relatif au dossier des fichiers)."""
+    return analyse_dce.chemin_fichier(doc)
+
+
 def db():
     # SQLite (poste local, tests) ou PostgreSQL (serveur) selon SIE_DATABASE_URL : voir bdd.py
     return bdd.connexion(DB)
@@ -196,12 +204,13 @@ def setup():
         cx.execute('CREATE TABLE IF NOT EXISTS etat_versions (id INTEGER PRIMARY KEY AUTOINCREMENT, partie TEXT NOT NULL, '
                    'version INTEGER NOT NULL, empreinte TEXT NOT NULL, contenu TEXT NOT NULL, maj TEXT NOT NULL)')
         cx.execute('CREATE INDEX IF NOT EXISTS idx_etat_versions ON etat_versions(partie, version)')
-        # Les chemins des fichiers sont absolus : si le dossier de données a été déplacé (ex. hors d'iCloud),
-        # on les recalcule à partir de l'emplacement actuel, sans rien perdre.
+        # Chemins des fichiers enregistrés relativement au dossier des fichiers (« <consultation>/<id> ») : la base
+        # reste valable si le dossier de données change de place (autre poste, serveur, sauvegarde restaurée).
+        # Les anciens chemins absolus sont convertis quand le fichier est bien à sa place attendue.
         for row in cx.execute('SELECT id, consultation, storepath FROM documents').fetchall():
-            attendu = FILES / row[1] / row[0]
-            if row[2] != str(attendu) and not Path(row[2]).exists() and attendu.exists():
-                cx.execute('UPDATE documents SET storepath=? WHERE id=?', (str(attendu), row[0]))
+            relatif = f'{row[1]}/{row[0]}'
+            if row[2] != relatif and Path(row[2]).is_absolute() and (FILES / relatif).exists():
+                cx.execute('UPDATE documents SET storepath=? WHERE id=?', (relatif, row[0]))
 setup()
 
 
@@ -249,7 +258,7 @@ def record_document(consultation: str, category: str, relative_path: str, path: 
             checksum.update(chunk)
             writer.write(chunk)
     size = target.stat().st_size
-    row = (doc_id, consultation, category, relative_path, Path(relative_path).name, str(target), size, checksum.hexdigest(), timestamp(), doc_type[:100])
+    row = (doc_id, consultation, category, relative_path, Path(relative_path).name, f'{consultation}/{doc_id}', size, checksum.hexdigest(), timestamp(), doc_type[:100])
     with LOCK, db() as cx:
         cx.execute('INSERT INTO documents VALUES (?,?,?,?,?,?,?,?,?,?)', row)
     return {'id':doc_id,'consultation':consultation,'category':category,'relpath':relative_path,'filename':Path(relative_path).name,'size':size,'sha256':checksum.hexdigest(),'created':row[-2],'document_type':doc_type}
@@ -349,6 +358,34 @@ def _ecrire_element(cx, prefixe, xid, element, ordre, version, empreinte, mainte
                        [[xid, x['ordre']] + [x[c] for c in ccols] + [x['autres']] for x in enfants])
 
 
+def _ecrire_lots(cx, cid, lots):
+    """Met à jour les lots d'une consultation en gardant leur identifiant : un lot est reconnu par son code
+    (« 3 », « ML1 »…), sinon par sa position. Les données de travail désignent un lot par ce code."""
+    existants = cx.execute('SELECT id, ordre, code FROM lots WHERE consultation=?', (cid,)).fetchall()
+    codes = [l['code'] for l in lots if l['code']]
+    par_code = {r['code']: r['id'] for r in existants if r['code'] and codes.count(r['code']) == 1}
+    par_ordre = {r['ordre']: r['id'] for r in existants}
+    gardes = set()
+    for l in lots:
+        lid = par_code.get(l['code']) if l['code'] and codes.count(l['code']) == 1 else None
+        if lid is None or lid in gardes:
+            lid = par_ordre.get(l['ordre'])
+            if lid in gardes or (lid is not None and any(r['id'] == lid and r['code'] and r['code'] != l['code'] and r['code'] in codes
+                                                          for r in existants)):
+                lid = None
+        if lid is None:
+            cx.execute('INSERT INTO lots(consultation,ordre,numero,code,intitule,retenu,autres) VALUES(?,?,?,?,?,?,?)',
+                       (cid, l['ordre'], l['numero'], l['code'], l['intitule'], l['retenu'], l['autres']))
+            lid = cx.execute('SELECT MAX(id) AS i FROM lots WHERE consultation=?', (cid,)).fetchone()['i']
+        else:
+            cx.execute('UPDATE lots SET ordre=?, numero=?, code=?, intitule=?, retenu=?, autres=? WHERE id=?',
+                       (l['ordre'], l['numero'], l['code'], l['intitule'], l['retenu'], l['autres'], lid))
+        gardes.add(lid)
+    for r in existants:
+        if r['id'] not in gardes:
+            cx.execute('DELETE FROM lots WHERE id=?', (r['id'],))
+
+
 def _ecrire_consultation(cx, cid, partie, ordre, version, empreinte, maintenant, existe):
     ligne, lots, decision = etat_app.vers_ligne(partie)
     cols = ['intitule', 'acheteur', 'date_limite', 'lot_libelle', 'statut', 'montant', 'avancement', 'decision',
@@ -360,9 +397,7 @@ def _ecrire_consultation(cx, cid, partie, ordre, version, empreinte, maintenant,
     else:
         cx.execute('INSERT INTO consultations(id,' + ','.join(cols) + ',ordre,version,empreinte,cree,maj) VALUES('
                    + ','.join(['?'] * (len(cols) + 6)) + ')', [cid] + valeurs + [ordre, version, empreinte, maintenant, maintenant])
-    cx.execute('DELETE FROM lots WHERE consultation=?', (cid,))
-    cx.executemany('INSERT INTO lots(consultation,ordre,numero,code,intitule,retenu,autres) VALUES(?,?,?,?,?,?,?)',
-                   [(cid, l['ordre'], l['numero'], l['code'], l['intitule'], l['retenu'], l['autres']) for l in lots])
+    _ecrire_lots(cx, cid, lots)
     if decision is not None:
         derniere = cx.execute('SELECT decision, commentaire FROM decisions WHERE consultation=? ORDER BY id DESC LIMIT 1', (cid,)).fetchone()
         if (derniere is None and (decision['decision'] or decision['commentaire'])) or \
@@ -686,9 +721,9 @@ def files_download(consultation: str, doc_id: str, inline: int = 0):
     ext=Path(row['filename']).suffix.lower()
     types={'.pdf':'application/pdf','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.txt':'text/plain; charset=utf-8'}
     if inline and ext in types:
-        return FileResponse(row['storepath'], filename=row['filename'], media_type=types[ext], content_disposition_type='inline',
+        return FileResponse(_chemin(row), filename=row['filename'], media_type=types[ext], content_disposition_type='inline',
                             headers={'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'"})
-    return FileResponse(row['storepath'], filename=row['filename'], media_type='application/octet-stream')
+    return FileResponse(_chemin(row), filename=row['filename'], media_type='application/octet-stream')
 
 
 @app.delete('/api/files/{consultation}/{doc_id}')
@@ -696,7 +731,7 @@ def files_delete(consultation: str, doc_id: str):
     row=get_doc(consultation,doc_id)
     with LOCK, db() as cx:
         cx.execute('DELETE FROM documents WHERE consultation=? AND id=?',(consultation,doc_id))
-    Path(row['storepath']).unlink(missing_ok=True)
+    Path(_chemin(row)).unlink(missing_ok=True)
     journaliser(consultation, 'suppression_fichier', {'fichier': row['relpath']})
     return {'ok':True}
 
@@ -777,11 +812,11 @@ async def files_extraire(consultation: str, doc_id: str):
     if not row['relpath'].lower().endswith('.zip'):
         raise HTTPException(400, 'Ce fichier n’est pas une archive ZIP')
     prefixe = row['relpath'][:-4]
-    bilan = await asyncio.to_thread(extraire_zip, consultation, row['category'], Path(row['storepath']), prefixe)
+    bilan = await asyncio.to_thread(extraire_zip, consultation, row['category'], Path(_chemin(row)), prefixe)
     if bilan['fichiers']:
         with LOCK, db() as cx:
             cx.execute('DELETE FROM documents WHERE consultation=? AND id=?', (consultation, doc_id))
-        Path(row['storepath']).unlink(missing_ok=True)
+        Path(_chemin(row)).unlink(missing_ok=True)
     journaliser(consultation, 'extraction_zip', {'archive': row['relpath'], 'fichiers': bilan['fichiers'], 'erreurs': len(bilan['erreurs'])})
     return bilan
 
@@ -1066,7 +1101,7 @@ def analyse_documents(consultation: str):
     reperage = []
     for d in ordre:
         try:
-            with open(d['storepath'],'rb') as f:
+            with open(_chemin(d),'rb') as f:
                 contenu=f.read(35*1024*1024+1)
         except OSError:
             continue
@@ -1168,7 +1203,7 @@ def _dpgf_doc(consultation, doc_id):
 
 def _dpgf_structure(row):
     try:
-        return dpgf_acheteur.lire(row['storepath'])
+        return dpgf_acheteur.lire(_chemin(row))
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     except Exception as exc:
@@ -1345,6 +1380,169 @@ async def parametres_import(file: UploadFile = File(...)):
     return {'parametres': len(d.get('parametres') or {}), 'blocs_ajoutes': n, 'sieSettings': d.get('sieSettings') or {}}
 
 
+# --------------------------------------------------------------------------------------------- intégrité
+# Tables rattachées à une consultation par leur colonne « consultation » (le journal, trace des actions, n'en fait
+# pas partie : il est conservé). Les lignes de demandes et de devis suivent leur demande / leur devis.
+TABLES_CONSULTATION = ('documents', 'analyses', 'alertes', 'dpgf_saisies', 'controle_derogations', 'champs_valides',
+                       'ia_analyses', 'articles', 'chiffrage_dossiers', 'demandes_prix', 'devis', 'plannings',
+                       'planning_taches', 'memoires', 'memoire_sections', 'pieces_corrections', 'ia_redactions')
+TABLES_LOT = {'articles': 'articles chiffrés', 'demandes_prix': 'demandes de prix', 'devis': 'devis',
+              'plannings': 'planning', 'memoires': 'mémoire technique'}
+
+
+def _purger_donnees(cx, cid):
+    """Efface toutes les données de travail d'une consultation (hors fiche, gérée par l'état). Renvoie {table: n}."""
+    n = {}
+    n['demandes_lignes'] = cx.execute('DELETE FROM demandes_lignes WHERE demande_id IN (SELECT id FROM demandes_prix WHERE consultation=?) '
+                                      'OR article_id IN (SELECT id FROM articles WHERE consultation=?)', (cid, cid)).rowcount
+    n['devis_lignes'] = cx.execute('DELETE FROM devis_lignes WHERE devis_id IN (SELECT id FROM devis WHERE consultation=?)', (cid,)).rowcount
+    cx.execute('UPDATE devis_lignes SET article_id=NULL WHERE article_id IN (SELECT id FROM articles WHERE consultation=?)', (cid,))
+    for t in TABLES_CONSULTATION:
+        n[t] = cx.execute(f'DELETE FROM {t} WHERE consultation=?', (cid,)).rowcount
+    return {t: k for t, k in n.items() if k}
+
+
+def _effacer_dossier_fichiers(cid):
+    dossier = FILES / cid
+    if dossier.is_dir() and dossier.resolve().parent == FILES.resolve():
+        shutil.rmtree(dossier, ignore_errors=True)
+
+
+@app.delete('/api/consultations/{consultation}')
+def consultation_supprimer(consultation: str, confirmation: str = ''):
+    """Suppression définitive d'une consultation : sa fiche, toutes ses données de travail et ses fichiers.
+    La référence doit être recopiée en confirmation. Le journal garde la trace de la suppression."""
+    safe_id(consultation)
+    if confirmation != consultation:
+        raise HTTPException(400, 'Recopiez la référence de la consultation pour confirmer la suppression')
+    with LOCK, db() as cx:
+        etat_ = _etat_charger(cx)[0]
+        if etat_ is not None:
+            st = etat_.get('state') or {}
+            st['newCases'] = [c for c in st.get('newCases') or [] if not (isinstance(c, dict) and c.get('id') == consultation)]
+            for chemin in etat_app.MAGASINS:
+                mag = etat_app._conteneur(etat_, chemin)
+                if mag:
+                    for k in [k for k in mag if etat_app._appartient(k, consultation)]:
+                        del mag[k]
+            _etat_enregistrer(cx, etat_, None, confirme=True)
+        n = _purger_donnees(cx, consultation)
+    _effacer_dossier_fichiers(consultation)
+    journaliser(consultation, 'consultation_supprimee', n)
+    return {'ok': True, 'supprime': n}
+
+
+def _integrite(cx):
+    ids = {r['id'] for r in cx.execute('SELECT id FROM consultations').fetchall()}
+    groupes = []
+    # 1. Données de travail d'une consultation qui n'existe plus (ou jamais créée dans la liste)
+    absentes = {}
+    for t in TABLES_CONSULTATION:
+        for r in cx.execute(f'SELECT consultation, COUNT(*) AS n FROM {t} GROUP BY consultation').fetchall():
+            if r['consultation'] not in ids:
+                absentes.setdefault(r['consultation'], {})[t] = r['n']
+    for d in (FILES.iterdir() if FILES.is_dir() else []):
+        if d.is_dir() and d.name not in ids and d.name not in absentes and any(d.iterdir()):
+            absentes[d.name] = {'fichiers sur le disque': sum(1 for _ in d.iterdir())}
+    groupes.append({'code': 'consultation_absente', 'titre': 'Données d’une consultation absente de la liste',
+                    'explication': 'Restes d’une consultation supprimée ou jamais enregistrée. « Supprimer » efface ces données et leurs fichiers.',
+                    'action': 'Supprimer',
+                    'elements': [{'cle': c, 'libelle': c, 'detail': ', '.join(f'{t} : {n}' for t, n in sorted(v.items()))}
+                                 for c, v in sorted(absentes.items())]})
+    # 2. Données rattachées à un lot qui n'est pas dans la fiche de la consultation
+    codes = {(r['consultation'], r['code']) for r in cx.execute('SELECT consultation, code FROM lots WHERE code IS NOT NULL').fetchall()}
+    lots_inconnus = []
+    for t, libelle in TABLES_LOT.items():
+        for r in cx.execute(f"SELECT consultation, lot, COUNT(*) AS n FROM {t} WHERE lot<>'' GROUP BY consultation, lot").fetchall():
+            if r['consultation'] in ids and (r['consultation'], r['lot']) not in codes:
+                lots_inconnus.append({'cle': f"{r['consultation']}|{t}|{r['lot']}", 'libelle': f"{r['consultation']} — lot {r['lot']}",
+                                      'detail': f"{r['n']} {libelle} ; ce lot n’est pas dans la fiche (à vérifier dans Fiche & GO / NO GO)"})
+    groupes.append({'code': 'lot_inconnu', 'titre': 'Données rattachées à un lot absent de la fiche', 'action': None,
+                    'explication': 'Rien n’est perdu : les données restent visibles pour ce numéro de lot. Ajoutez ou corrigez le lot dans la fiche.',
+                    'elements': lots_inconnus})
+    # 3. Demandes de prix et devis dont la fiche fournisseur n'existe plus
+    fours = {r['id'] for r in cx.execute('SELECT id FROM fournisseurs').fetchall()}
+    sans_fiche = [{'cle': f"demande|{r['id']}", 'libelle': f"{r['consultation']} — demande n° {r['id']} à {r['fournisseur']}",
+                   'detail': 'fiche fournisseur supprimée ; « Détacher » garde le nom du fournisseur sur la demande'}
+                  for r in cx.execute("SELECT id, consultation, fournisseur, fournisseur_id FROM demandes_prix WHERE fournisseur_id<>''").fetchall()
+                  if r['fournisseur_id'] not in fours]
+    sans_fiche += [{'cle': f"devis|{r['id']}", 'libelle': f"{r['consultation']} — devis n° {r['id']} de {r['fournisseur']}",
+                    'detail': 'aucune fiche fournisseur à ce nom ; créez-la dans Paramètres › Fournisseurs pour relier le devis'}
+                   for r in cx.execute('SELECT id, consultation, fournisseur FROM devis WHERE fournisseur_id IS NULL').fetchall()]
+    sans_fiche += [{'cle': f"devis|{r['id']}", 'libelle': f"{r['consultation']} — devis n° {r['id']} de {r['fournisseur']}",
+                    'detail': 'fiche fournisseur supprimée ; « Détacher » garde le nom du fournisseur sur le devis'}
+                   for r in cx.execute('SELECT id, consultation, fournisseur, fournisseur_id FROM devis WHERE fournisseur_id IS NOT NULL').fetchall()
+                   if r['fournisseur_id'] not in fours]
+    groupes.append({'code': 'fournisseur_introuvable', 'titre': 'Demandes de prix et devis sans fiche fournisseur', 'action': 'Détacher',
+                    'explication': 'Le nom du fournisseur reste sur la demande ou le devis ; seul le lien vers la fiche est retiré.',
+                    'elements': sans_fiche})
+    # 4. Fichiers : référencés mais absents du disque, ou présents sur le disque sans référence
+    manquants, connus = [], set()
+    for r in cx.execute('SELECT id, consultation, relpath, storepath FROM documents').fetchall():
+        connus.add(r['id'])
+        if r['consultation'] in ids and not _chemin(r).exists():
+            manquants.append({'cle': r['id'], 'libelle': f"{r['consultation']} — {r['relpath']}", 'detail': 'fichier introuvable sur le disque'})
+    groupes.append({'code': 'fichier_manquant', 'titre': 'Fichiers introuvables sur le disque', 'action': 'Retirer de la liste',
+                    'explication': 'Le document est listé mais son fichier n’est plus dans le dossier de données (déplacé, sauvegarde incomplète…). '
+                                   'Si possible, restaurez le fichier plutôt que de le retirer.', 'elements': manquants})
+    egares = []
+    for c in ids:
+        d = FILES / c
+        if d.is_dir():
+            egares += [{'cle': f'{c}/{f.name}', 'libelle': f'{c} — {f.name}', 'detail': f'{f.stat().st_size} octets, sans document correspondant'}
+                       for f in d.iterdir() if f.is_file() and f.name not in connus]
+    groupes.append({'code': 'fichier_egare', 'titre': 'Fichiers sur le disque sans document correspondant', 'action': None,
+                    'explication': 'Ils occupent de la place sans être utilisés. À examiner avant tout effacement.', 'elements': egares})
+    # 5. Lignes qui pointent vers un article ou une demande disparus
+    lignes = cx.execute('SELECT COUNT(*) AS n FROM demandes_lignes WHERE demande_id NOT IN (SELECT id FROM demandes_prix) '
+                        'OR article_id NOT IN (SELECT id FROM articles)').fetchone()['n']
+    lignes += cx.execute('SELECT COUNT(*) AS n FROM devis_lignes WHERE devis_id NOT IN (SELECT id FROM devis) '
+                         'OR (article_id IS NOT NULL AND article_id NOT IN (SELECT id FROM articles))').fetchone()['n']
+    groupes.append({'code': 'lignes_orphelines', 'titre': 'Lignes de demande ou de devis vers un article disparu', 'action': 'Corriger',
+                    'explication': 'Les lignes de devis gardent leur prix mais perdent le lien vers l’article ; les lignes de demande sont retirées.',
+                    'elements': [{'cle': 'toutes', 'libelle': f'{lignes} ligne(s)', 'detail': ''}] if lignes else []})
+    return {'groupes': groupes, 'problemes': sum(len(g['elements']) for g in groupes)}
+
+
+@app.get('/api/integrite')
+def integrite():
+    with db() as cx:
+        return _integrite(cx)
+
+
+@app.post('/api/integrite/corriger')
+async def integrite_corriger(request: Request):
+    """Corrige un point du contrôle d'intégrité, à la demande de l'utilisateur (rien n'est corrigé d'office)."""
+    b = await request.json()
+    code, cle = str(b.get('code') or ''), str(b.get('cle') or '')
+    with LOCK, db() as cx:
+        elements = {e['cle'] for g in _integrite(cx)['groupes'] if g['code'] == code and g['action'] for e in g['elements']}
+        if cle not in elements:
+            raise HTTPException(404, 'Point déjà corrigé ou introuvable : actualisez le contrôle')
+        if code == 'consultation_absente':
+            n = _purger_donnees(cx, cle)
+        elif code == 'fournisseur_introuvable':
+            genre, i = cle.split('|', 1)
+            if genre == 'demande':
+                cx.execute("UPDATE demandes_prix SET fournisseur_id='' WHERE id=?", (int(i),))
+            else:
+                cx.execute('UPDATE devis SET fournisseur_id=NULL WHERE id=?', (int(i),))
+            n = {genre: 1}
+        elif code == 'fichier_manquant':
+            n = {'documents': cx.execute('DELETE FROM documents WHERE id=?', (cle,)).rowcount}
+        elif code == 'lignes_orphelines':
+            n = {'demandes_lignes': cx.execute('DELETE FROM demandes_lignes WHERE demande_id NOT IN (SELECT id FROM demandes_prix) '
+                                               'OR article_id NOT IN (SELECT id FROM articles)').rowcount,
+                 'devis_lignes': cx.execute('DELETE FROM devis_lignes WHERE devis_id NOT IN (SELECT id FROM devis)').rowcount
+                 + cx.execute('UPDATE devis_lignes SET article_id=NULL WHERE article_id IS NOT NULL AND article_id NOT IN (SELECT id FROM articles)').rowcount}
+        else:
+            raise HTTPException(400, 'Correction inconnue')
+    if code == 'consultation_absente' and re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}', cle):
+        _effacer_dossier_fichiers(cle)
+    journaliser(cle if code == 'consultation_absente' else None, 'integrite_' + code, {'cle': cle, **n})
+    return {'ok': True, 'corrige': n}
+
+
 @app.get('/api/sauvegarde.zip')
 def sauvegarde():
     # Copie cohérente de la base (sqlite backup) ; les fichiers importés (DCE, devis…) restent dans le dossier de données.
@@ -1491,7 +1689,7 @@ async def chiffrage_depuis_dpgf(consultation: str, request: Request):
     for e in choix:
         row = docs[e['relpath']]
         try:
-            structure = dpgf_acheteur.lire(row['storepath'])
+            structure = dpgf_acheteur.lire(_chemin(row))
         except Exception as exc:
             erreurs.append({'fichier': e['relpath'].rsplit('/', 1)[-1], 'erreur': str(exc)})
             continue
@@ -2209,7 +2407,7 @@ def memoire_cadre(consultation: str, lot: str = ''):
     doc = _cadre_doc(consultation, lot)
     if not doc:
         return {'document': None, 'rubriques': []}
-    rub = memoire.rubriques_cadre(Path(doc['storepath']).read_bytes())
+    rub = memoire.rubriques_cadre(Path(_chemin(doc)).read_bytes())
     with db() as cx:
         sec = {r['critere']: dict(r) for r in cx.execute("SELECT id, titre, critere, statut, contenu FROM memoire_sections WHERE consultation=? AND lot=? AND critere<>''",
                                                         (consultation, lot)).fetchall()}
@@ -2232,7 +2430,7 @@ def memoire_cadre_rempli(consultation: str, lot: str = ''):
     with db() as cx:
         reponses = {r['critere']: r['contenu'] for r in cx.execute("SELECT critere, contenu FROM memoire_sections WHERE consultation=? AND lot=? AND critere<>'' AND contenu<>''",
                                                                   (consultation, lot)).fetchall()}
-    contenu, rapport = memoire.remplir_cadre(Path(doc['storepath']).read_bytes(), reponses, _identite())
+    contenu, rapport = memoire.remplir_cadre(Path(_chemin(doc)).read_bytes(), reponses, _identite())
     journaliser(consultation, 'cadre_reponse_rempli', {'lot': lot, **rapport})
     nom = Path(doc['filename']).stem + ' - SIE.docx'
     return Response(contenu, media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -2547,7 +2745,7 @@ def dpgf_export(consultation: str, doc_id: str):
     saisies = _dpgf_saisies(consultation, doc_id)
     ext = Path(row['filename']).suffix.lower()
     sortie = TEMP / (uuid.uuid4().hex + ext)
-    rapport = dpgf_acheteur.generer(row['storepath'], sortie, structure, saisies)
+    rapport = dpgf_acheteur.generer(_chemin(row), sortie, structure, saisies)
     journaliser(consultation, 'dpgf_export', {'fichier': row['relpath'], 'total': rapport['total_general'],
                                               'postes_complets': rapport['postes_complets'], 'postes': rapport['postes']})
     nom = Path(row['filename']).stem + '_SIE' + ext
@@ -2615,7 +2813,7 @@ def _octets_piece(consultation, p):
         row = _dpgf_doc(consultation, p['doc_id'])
         sortie = TEMP / (uuid.uuid4().hex + Path(row['filename']).suffix)
         try:
-            dpgf_acheteur.generer(row['storepath'], sortie, _dpgf_structure(row), _dpgf_saisies(consultation, p['doc_id']))
+            dpgf_acheteur.generer(_chemin(row), sortie, _dpgf_structure(row), _dpgf_saisies(consultation, p['doc_id']))
             return sortie.read_bytes()
         finally:
             sortie.unlink(missing_ok=True)
@@ -2658,7 +2856,7 @@ def _controle(consultation):
             continue
         lot = analyse_dce.detecter_lot(d['relpath'])
         try:
-            st = dpgf_acheteur.lire(d['storepath'])
+            st = dpgf_acheteur.lire(_chemin(d))
         except Exception:
             continue
         if d['category'] == 'dce':
@@ -2949,7 +3147,7 @@ def export_case(consultation: str, complet: int = 0):
             dossiers.update({'devis': '2_TRAVAIL_INTERNE/Devis_fournisseurs/', 'metres': '2_TRAVAIL_INTERNE/Metres/'})
         inclus = []
         for row in docs:
-            path = Path(row['storepath'])
+            path = Path(_chemin(row))
             if row['category'] in dossiers and path.is_file():
                 z.write(path, arcname=nom_libre(dossiers[row['category']] + safe_relpath(row['relpath'])))
                 inclus.append(row['relpath'])
@@ -3021,7 +3219,7 @@ def search_archives(q: str):
     out=[]
     for row in rows:
         try:
-            path=Path(row['storepath'])
+            path=Path(_chemin(row))
             if path.stat().st_size>30*1024*1024:continue
             contents=path.read_bytes()
             for page,line in lines_from_document(row['filename'],contents):

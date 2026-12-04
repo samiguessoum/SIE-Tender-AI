@@ -57,6 +57,7 @@ pfParametresV2=function(){
   const i=h.indexOf('</div>',h.indexOf('class="pf-tabs"'));const tete=h.slice(0,i).replace('class="on" onclick="pfParamOnglet=\'entreprise\'','class="" onclick="pfParamOnglet=\'entreprise\'');
   return pfParamOnglets(tete+'</div>')+(o==='regles'?pfRegles():pfImportExport())}
  let h=pfParamV2Avant();
+ if(o==='systeme')h=h+pfIntegrite();
  if(o==='entreprise')h=h+pfCarte('Identité de SIE','Reportée dans les cadres de réponse des acheteurs et sur les documents produits.','',`<div class="card-body">${pfMemIdentite()}</div>`);
  return pfParamOnglets(h);
 };
@@ -66,3 +67,22 @@ function pfParamOnglets(h){
  return h.slice(0,i)+plus+h.slice(i);
 }
 PF_VUES.parametres=pfParametresV2;
+
+// ---------------------------------------------------------------------------------------------- contrôle d'intégrité
+const pfInteg={donnees:null,charge:false};
+function pfIntegCharger(){pfInteg.charge=true;sieJson('/api/integrite').then(r=>{pfInteg.donnees=r;if(state.view==='parametres')render()}).catch(e=>{pfInteg.donnees={erreur:e.message};render()})}
+async function pfIntegCorriger(code,cle,libelle,action){
+ if(!confirm(`${action} : ${libelle} ?`+(code==='consultation_absente'?'\n\nCes données et leurs fichiers seront effacés définitivement.':'')))return;
+ try{await sieJson('/api/integrite/corriger',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,cle})});toast('Corrigé.');pfIntegCharger()}catch(e){alert(e.message)}
+}
+function pfIntegrite(){
+ if(!pfInteg.charge)pfIntegCharger();
+ const D=pfInteg.donnees,act=`<button class="btn sm" onclick="pfIntegCharger()">↻ Relancer le contrôle</button>`;
+ if(!D)return pfCarte('Contrôle de la base','','',`<div class="card-body"><p class="muted">Contrôle en cours…</p></div>`);
+ if(D.erreur)return pfCarte('Contrôle de la base','','',`<div class="card-body"><p>${esc(D.erreur)}</p>${act}</div>`);
+ const g=D.groupes.filter(x=>x.elements.length);
+ return pfCarte('Contrôle de la base','Vérifie que chaque donnée est rattachée à une consultation, un lot, un fournisseur et un fichier qui existent. Rien n’est corrigé sans votre accord.',act,
+  `<div class="card-body pf-grid1">${g.length?g.map(x=>`<div><b>${esc(x.titre)}</b> <span class="badge amber">${x.elements.length}</span><p class="pf-note">${esc(x.explication)}</p>
+   ${x.elements.slice(0,50).map(e=>`<div class="pf-kv-l"><span>${esc(e.libelle)}<br><small class="muted">${esc(e.detail)}</small></span>${x.action?`<button class="btn sm" onclick='pfIntegCorriger(${JSON.stringify(x.code)},${JSON.stringify(e.cle)},${JSON.stringify(e.libelle).replace(/'/g,"&#39;")},${JSON.stringify(x.action)})'>${esc(x.action)}</button>`:''}</div>`).join('')}
+   ${x.elements.length>50?`<p class="small muted">… et ${x.elements.length-50} autre(s).</p>`:''}</div>`).join(''):'<p><span class="badge green">Aucun problème</span> Toutes les données sont rattachées correctement.</p>'}</div>`);
+}
