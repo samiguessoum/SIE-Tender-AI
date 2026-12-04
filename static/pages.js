@@ -29,8 +29,9 @@ async function pfSupprimerConsultation(i){
   for(const store of [sieContexts,state.fiches,metresStore,state.dceImports,sieMemoSettings,sieMemoActiveLot,sieAnalyses,sieDpgfA,sieControle,sieFileCache])if(store)delete store[c.id];
   for(const k of Object.keys(sieMemoStore))if(k.startsWith(c.id+'::'))delete sieMemoStore[k];
   state.selected=0;const n=pfCas();if(n)sieLoadContext(n.id);
-  const r=await fetch('/api/state',{method:'PUT',headers:{'Content-Type':'application/json','X-SIE-Suppression':'confirmee'},body:JSON.stringify(sieSnapshot())});
+  const r=await fetch('/api/state',{method:'PUT',headers:{'Content-Type':'application/json','X-SIE-Suppression':'confirmee'},body:sieCorps()});
   if(!r.ok)throw new Error((await r.json().catch(()=>({}))).detail||r.statusText);
+  sieMajVersions(await r.json().catch(()=>null));
   delete pfResume[c.id];toast('Consultation '+c.id+' supprimée.');
  }catch(e){alert('Suppression incomplète : '+e.message)}
  pfOccupe.suppression=false;render();

@@ -39,6 +39,7 @@ import planning
 import memoire
 import chiffrage
 import bdd
+import etat as etat_app
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get('SIE_DATA_DIR', ROOT / 'data')).resolve()
@@ -161,6 +162,25 @@ def setup():
         cx.execute('CREATE TABLE IF NOT EXISTS ia_redactions (id INTEGER PRIMARY KEY AUTOINCREMENT, consultation TEXT NOT NULL, '
                    'critere TEXT NOT NULL, lot TEXT NOT NULL DEFAULT \'\', texte TEXT NOT NULL, resultat TEXT NOT NULL, '
                    'modele TEXT NOT NULL, created TEXT NOT NULL)')
+        # État de l'application décomposé : une ligne par consultation (verrouillage et versions par consultation),
+        # ses lots et l'historique des décisions GO / NO GO ; le reste (référentiels, interface) dans etat_global.
+        cx.execute('CREATE TABLE IF NOT EXISTS consultations (id TEXT PRIMARY KEY, ordre INTEGER NOT NULL, intitule TEXT, acheteur TEXT, '
+                   'date_limite TEXT, lot_libelle TEXT, statut TEXT, montant REAL, avancement INTEGER, decision TEXT, '
+                   'cas_autres TEXT NOT NULL, fiche TEXT, fiche_lots INTEGER NOT NULL DEFAULT 0, contexte TEXT, donnees TEXT NOT NULL, '
+                   'version INTEGER NOT NULL, empreinte TEXT NOT NULL, cree TEXT NOT NULL, maj TEXT NOT NULL)')
+        cx.execute('CREATE TABLE IF NOT EXISTS lots (id INTEGER PRIMARY KEY AUTOINCREMENT, '
+                   'consultation TEXT NOT NULL REFERENCES consultations(id) ON DELETE CASCADE, ordre INTEGER NOT NULL, '
+                   'numero TEXT, code TEXT, intitule TEXT, retenu INTEGER, autres TEXT NOT NULL)')
+        cx.execute('CREATE INDEX IF NOT EXISTS idx_lots_consultation ON lots(consultation, ordre)')
+        cx.execute('CREATE TABLE IF NOT EXISTS decisions (id INTEGER PRIMARY KEY AUTOINCREMENT, '
+                   'consultation TEXT NOT NULL REFERENCES consultations(id) ON DELETE CASCADE, decision TEXT NOT NULL, '
+                   'commentaire TEXT NOT NULL DEFAULT \'\', created TEXT NOT NULL)')
+        cx.execute('CREATE INDEX IF NOT EXISTS idx_decisions_consultation ON decisions(consultation)')
+        cx.execute('CREATE TABLE IF NOT EXISTS etat_global (cle TEXT PRIMARY KEY, contenu TEXT NOT NULL, version INTEGER NOT NULL, '
+                   'empreinte TEXT NOT NULL, maj TEXT NOT NULL)')
+        cx.execute('CREATE TABLE IF NOT EXISTS etat_versions (id INTEGER PRIMARY KEY AUTOINCREMENT, partie TEXT NOT NULL, '
+                   'version INTEGER NOT NULL, empreinte TEXT NOT NULL, contenu TEXT NOT NULL, maj TEXT NOT NULL)')
+        cx.execute('CREATE INDEX IF NOT EXISTS idx_etat_versions ON etat_versions(partie, version)')
         # Les chemins des fichiers sont absolus : si le dossier de données a été déplacé (ex. hors d'iCloud),
         # on les recalcule à partir de l'emplacement actuel, sans rien perdre.
         for row in cx.execute('SELECT id, consultation, storepath FROM documents').fetchall():
@@ -235,10 +255,171 @@ def get_doc(consultation, doc_id):
     return row
 
 
+def _etat_charger(cx):
+    """Assemble l'état des écrans à partir des tables. Renvoie (état ou None, versions par partie)."""
+    glob = {r['cle']: r for r in cx.execute('SELECT cle, contenu, version FROM etat_global').fetchall()}
+    rows = cx.execute('SELECT * FROM consultations ORDER BY ordre, id').fetchall()
+    if not glob and not rows:
+        return None, {}
+    lots = {}
+    for l in cx.execute('SELECT * FROM lots ORDER BY consultation, ordre').fetchall():
+        lots.setdefault(l['consultation'], []).append(l)
+    parties = {r['id']: etat_app.depuis_ligne(r['id'], r, lots.get(r['id'], [])) for r in rows}
+    ref = json.loads(glob['referentiels']['contenu']) if 'referentiels' in glob else {}
+    itf = json.loads(glob['interface']['contenu']) if 'interface' in glob else {}
+    versions = {'c:' + r['id']: r['version'] for r in rows}
+    if 'referentiels' in glob:
+        versions['referentiels'] = glob['referentiels']['version']
+    return etat_app.assembler(parties, ref, itf), versions
+
+
 def get_state():
     with db() as cx:
+        return _etat_charger(cx)[0]
+
+
+def _version_suivante(cx, partie):
+    row = cx.execute('SELECT MAX(version) AS v FROM etat_versions WHERE partie=?', (partie,)).fetchone()
+    return (row['v'] or 0) + 1
+
+
+def _empreinte_version(cx, partie, version):
+    row = cx.execute('SELECT empreinte FROM etat_versions WHERE partie=? AND version=?', (partie, version)).fetchone()
+    return row['empreinte'] if row else None
+
+
+def _archiver_version(cx, partie, version, contenu, maintenant):
+    cx.execute('INSERT INTO etat_versions(partie,version,empreinte,contenu,maj) VALUES(?,?,?,?,?)',
+               (partie, version, etat_app.empreinte(contenu), etat_app.canon(contenu), maintenant))
+    cx.execute('DELETE FROM etat_versions WHERE partie=? AND version<=?', (partie, version - 50))
+
+
+def _etat_enregistrer(cx, nouvel, base=None, confirme=False, historiser=True):
+    """Enregistre l'état envoyé par un écran, consultation par consultation.
+
+    base : versions des parties telles que l'écran les a chargées ({'c:<id>': n, 'referentiels': n}).
+    Sans base (ancien écran, restauration, migration), tout ce qui diffère est écrit.
+    Avec base, une partie n'est écrite que si l'écran l'a modifiée ; si un autre poste l'a modifiée entre-temps,
+    elle est signalée en conflit et laissée telle quelle. Les autres consultations ne sont jamais écrasées."""
+    parties, referentiels, interface = etat_app.decomposer(nouvel)
+    actuelles = {r['id']: r for r in cx.execute('SELECT id, ordre, version, empreinte FROM consultations').fetchall()}
+    glob = {r['cle']: r for r in cx.execute('SELECT cle, version, empreinte FROM etat_global').fetchall()}
+    conflits, ecrire, supprimer = [], {}, []
+
+    def decider(cle, contenu, actuelle):
+        e = etat_app.empreinte(contenu)
+        if actuelle is not None and actuelle['empreinte'] == e:
+            return False
+        if base is None:
+            return True
+        b = base.get(cle)
+        if actuelle is None:
+            if b is None:
+                return True                                  # créée sur ce poste
+            if _empreinte_version(cx, cle, b) == e:
+                return False                                 # supprimée ailleurs, pas modifiée ici
+        else:
+            if b == actuelle['version']:
+                return True
+            if b is not None and _empreinte_version(cx, cle, b) == e:
+                return False                                 # modifiée ailleurs, pas ici
+        conflits.append(cle)
+        return False
+
+    for cid, partie in parties.items():
+        if decider('c:' + cid, partie, actuelles.get(cid)):
+            ecrire[cid] = partie
+    for cid, a in actuelles.items():
+        if cid in parties:
+            continue
+        if base is None or base.get('c:' + cid) == a['version']:
+            supprimer.append(cid)
+        elif 'c:' + cid in base:
+            conflits.append('c:' + cid)
+    ecrire_ref = decider('referentiels', referentiels, glob.get('referentiels'))
+
+    if supprimer and not confirme:
+        # Garde-fou : un état qui fait disparaître une consultation ayant des fichiers est refusé
+        # (cas d'une page chargée pendant que le serveur était arrêté), sauf suppression confirmée.
+        avec_fichiers = [c for c in supprimer if cx.execute('SELECT 1 FROM documents WHERE consultation=? LIMIT 1', (c,)).fetchone()]
+        if avec_fichiers:
+            raise HTTPException(409, 'Enregistrement refusé : il ferait disparaître la ou les consultations '
+                                + ', '.join(avec_fichiers) + '. Rechargez la page.')
+
+    maintenant = timestamp()
+    if historiser and (ecrire or supprimer or ecrire_ref):
+        ancien, _ = _etat_charger(cx)
+        if ancien is not None:
+            cx.execute('INSERT INTO app_state_historique(payload,updated) VALUES(?,?)', (json.dumps(ancien, ensure_ascii=False), maintenant))
+            cx.execute('DELETE FROM app_state_historique WHERE id NOT IN (SELECT id FROM app_state_historique ORDER BY id DESC LIMIT 200)')
+
+    ordre_max = max([a['ordre'] for a in actuelles.values()] or [-1])
+    rang = {cid: i for i, cid in enumerate(parties)}
+    for cid, partie in ecrire.items():
+        ligne, lots, decision = etat_app.vers_ligne(partie)
+        cle = 'c:' + cid
+        version = _version_suivante(cx, cle)
+        e = etat_app.empreinte(partie)
+        cols = ['intitule', 'acheteur', 'date_limite', 'lot_libelle', 'statut', 'montant', 'avancement', 'decision',
+                'cas_autres', 'fiche', 'fiche_lots', 'contexte', 'donnees']
+        valeurs = [ligne[c] for c in cols]
+        if cid in actuelles:
+            ordre = rang[cid] if base is None else actuelles[cid]['ordre']
+            cx.execute('UPDATE consultations SET ' + ', '.join(c + '=?' for c in cols) + ', ordre=?, version=?, empreinte=?, maj=? WHERE id=?',
+                       valeurs + [ordre, version, e, maintenant, cid])
+        else:
+            if base is None:
+                ordre = rang[cid]
+            else:
+                ordre_max += 1
+                ordre = ordre_max
+            cx.execute('INSERT INTO consultations(id,' + ','.join(cols) + ',ordre,version,empreinte,cree,maj) VALUES('
+                       + ','.join(['?'] * (len(cols) + 6)) + ')', [cid] + valeurs + [ordre, version, e, maintenant, maintenant])
+        cx.execute('DELETE FROM lots WHERE consultation=?', (cid,))
+        cx.executemany('INSERT INTO lots(consultation,ordre,numero,code,intitule,retenu,autres) VALUES(?,?,?,?,?,?,?)',
+                       [(cid, l['ordre'], l['numero'], l['code'], l['intitule'], l['retenu'], l['autres']) for l in lots])
+        if decision is not None:
+            derniere = cx.execute('SELECT decision, commentaire FROM decisions WHERE consultation=? ORDER BY id DESC LIMIT 1', (cid,)).fetchone()
+            if (derniere is None and (decision['decision'] or decision['commentaire'])) or \
+                    (derniere is not None and (derniere['decision'], derniere['commentaire']) != (decision['decision'], decision['commentaire'])):
+                cx.execute('INSERT INTO decisions(consultation,decision,commentaire,created) VALUES(?,?,?,?)',
+                           (cid, decision['decision'], decision['commentaire'], maintenant))
+        _archiver_version(cx, cle, version, partie, maintenant)
+    for cid in supprimer:
+        cx.execute('DELETE FROM lots WHERE consultation=?', (cid,))
+        cx.execute('DELETE FROM decisions WHERE consultation=?', (cid,))
+        cx.execute('DELETE FROM consultations WHERE id=?', (cid,))
+    for cle, contenu, versionner in (('referentiels', referentiels, ecrire_ref), ('interface', interface, None)):
+        actuelle = glob.get(cle)
+        e = etat_app.empreinte(contenu)
+        if versionner is False or (actuelle is not None and actuelle['empreinte'] == e):
+            continue
+        version = _version_suivante(cx, cle) if versionner else (actuelle['version'] + 1 if actuelle else 1)
+        cx.execute('INSERT INTO etat_global(cle,contenu,version,empreinte,maj) VALUES(?,?,?,?,?) ON CONFLICT(cle) DO UPDATE SET '
+                   'contenu=excluded.contenu, version=excluded.version, empreinte=excluded.empreinte, maj=excluded.maj',
+                   (cle, etat_app.canon(contenu), version, e, maintenant))
+        if versionner:
+            _archiver_version(cx, cle, version, contenu, maintenant)
+    versions = {'c:' + r['id']: r['version'] for r in cx.execute('SELECT id, version FROM consultations').fetchall()}
+    ref = cx.execute("SELECT version FROM etat_global WHERE cle='referentiels'").fetchone()
+    if ref:
+        versions['referentiels'] = ref['version']
+    ecrites = ['c:' + c for c in ecrire] + ['c:' + c for c in supprimer] + (['referentiels'] if ecrire_ref else [])
+    return {'ecrites': ecrites, 'conflits': conflits, 'versions': versions}
+
+
+def _migrer_app_state():
+    """Première ouverture après la mise à jour : l'ancien état d'un bloc (app_state) est réparti dans les tables.
+    La ligne app_state est laissée telle quelle (copie figée, plus utilisée)."""
+    with LOCK, db() as cx:
+        if cx.execute('SELECT 1 FROM etat_global LIMIT 1').fetchone() or cx.execute('SELECT 1 FROM consultations LIMIT 1').fetchone():
+            return
         row = cx.execute('SELECT payload FROM app_state WHERE id=1').fetchone()
-    return json.loads(row['payload']) if row else None
+        if row:
+            _etat_enregistrer(cx, json.loads(row['payload']), None, confirme=True, historiser=False)
+
+
+_migrer_app_state()
 
 
 @app.get('/')
@@ -253,7 +434,9 @@ def health():
 
 @app.get('/api/state')
 def state_get():
-    return {'data':get_state()}
+    with db() as cx:
+        data, versions = _etat_charger(cx)
+    return {'data': data, 'versions': versions}
 
 
 @app.put('/api/state')
@@ -267,24 +450,16 @@ async def state_put(request: Request):
             raise ValueError('L’état doit être un objet')
     except (ValueError, UnicodeDecodeError):
         raise HTTPException(400, 'JSON invalide')
+    base = state.pop('_versions', None)
+    if base is not None and not (isinstance(base, dict) and all(isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)
+                                                                for k, v in base.items())):
+        raise HTTPException(400, 'Versions invalides')
     confirme = request.headers.get('X-SIE-Suppression') == 'confirmee'
     with LOCK, db() as cx:
-        ancien = cx.execute('SELECT payload, updated FROM app_state WHERE id=1').fetchone()
-        if ancien:
-            # Garde-fou : un état qui fait disparaître une consultation ayant des fichiers est refusé
-            # (cas d'une page chargée pendant que le serveur était arrêté), sauf suppression confirmée.
-            perdues = sorted(consultations_etat(json.loads(ancien['payload'])) - consultations_etat(state))
-            if perdues and not confirme:
-                avec_fichiers = [c for c in perdues
-                                 if cx.execute('SELECT 1 FROM documents WHERE consultation=? LIMIT 1', (c,)).fetchone()]
-                if avec_fichiers:
-                    raise HTTPException(409, 'Enregistrement refusé : il ferait disparaître la ou les consultations '
-                                        + ', '.join(avec_fichiers) + '. Rechargez la page.')
-            if ancien['payload'] != json.dumps(state, ensure_ascii=False):
-                cx.execute('INSERT INTO app_state_historique(payload,updated) VALUES(?,?)', (ancien['payload'], ancien['updated']))
-                cx.execute('DELETE FROM app_state_historique WHERE id NOT IN (SELECT id FROM app_state_historique ORDER BY id DESC LIMIT 200)')
-        cx.execute('INSERT INTO app_state(id,payload,updated) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated=excluded.updated', (json.dumps(state,ensure_ascii=False),timestamp()))
-    return {'ok':True,'saved_at':timestamp()}
+        resultat = _etat_enregistrer(cx, state, base, confirme)
+    if resultat['conflits']:
+        journaliser(None, 'etat_conflit', {'parties': resultat['conflits']})
+    return {'ok':True,'saved_at':timestamp(), **resultat}
 
 
 def consultations_etat(state):
@@ -306,10 +481,7 @@ def state_restaurer(version: int):
         row = cx.execute('SELECT payload FROM app_state_historique WHERE id=?', (version,)).fetchone()
         if row is None:
             raise HTTPException(404, 'Version introuvable')
-        actuel = cx.execute('SELECT payload, updated FROM app_state WHERE id=1').fetchone()
-        if actuel:
-            cx.execute('INSERT INTO app_state_historique(payload,updated) VALUES(?,?)', (actuel['payload'], actuel['updated']))
-        cx.execute('INSERT INTO app_state(id,payload,updated) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated=excluded.updated', (row['payload'], timestamp()))
+        _etat_enregistrer(cx, json.loads(row['payload']), None, confirme=True)
     return {'ok': True}
 
 

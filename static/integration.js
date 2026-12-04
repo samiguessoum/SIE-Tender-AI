@@ -1,6 +1,8 @@
 /* SIE Tender Intelligence : couche fonctionnelle locale, stockage serveur, imports et exports. */
 'use strict';
 let sieReady=false, sieSaving=false, sieDirty=false, sieSaveTimer=null;
+// Versions des consultations et des référentiels telles que ce poste les a chargées (enregistrement par consultation)
+let sieVersions={}, sieAutresModifs=false;
 let siePendingFiles=[], sieFileCache={}, sieFindings={}, sieUploadBusy=false;
 let sieStorageStatus='Chargement des données locales…';
 const sieApi=async(url,opts={})=>{
@@ -42,12 +44,37 @@ function sieApplySnapshot(snapshot){
  if(!all[state.selected])state.selected=0;
  const c=all[state.selected];if(c)sieLoadContext(c.id);
 }
+function sieCorps(){return JSON.stringify({...sieSnapshot(),_versions:sieVersions})}
+function sieNomPartie(cle){return cle==='referentiels'?'les paramètres partagés (fournisseurs, équipe)':'la consultation '+cle.replace(/^c:/,'')}
+// Recharge les données du serveur en gardant l'écran et la consultation ouverts sur ce poste.
+async function sieRechargerServeur(){
+ const vue=state.view, cid=sieCurrentId();
+ const saved=await sieJson('/api/state');
+ sieApplySnapshot(saved.data);sieVersions=saved.versions||{};sieAutresModifs=false;
+ state.view=vue;
+ const idx=[...cases,...state.newCases].findIndex(c=>c.id===cid);
+ if(idx>=0){state.selected=idx;sieLoadContext(cid)}
+ await sieFetchFiles();render();
+}
+function sieMajVersions(r){
+ if(!r||!r.versions)return;
+ for(const cle of r.ecrites||[]){if(cle in r.versions)sieVersions[cle]=r.versions[cle];else delete sieVersions[cle]}
+ // d'autres postes ont enregistré depuis le chargement : on le signale sans rien recharger d'office
+ if(!sieAutresModifs&&Object.keys(r.versions).some(cle=>sieVersions[cle]!==r.versions[cle])){
+  sieAutresModifs=true;toast('Des modifications faites sur un autre poste sont disponibles : rechargez la page pour les voir.');
+ }
+}
 async function siePersist(){
  if(!sieReady||sieSaving){sieDirty=true;return}
  sieSaving=true; sieDirty=false;
  try{
-  await sieApi('/api/state',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(sieSnapshot())});
-  sieStorageStatus='Sauvegardé sur cet ordinateur à '+sieDate();
+  const r=await (await sieApi('/api/state',{method:'PUT',headers:{'Content-Type':'application/json'},body:sieCorps()})).json();
+  sieMajVersions(r);
+  if(r.conflits&&r.conflits.length){
+   alert('Modification simultanée : '+r.conflits.map(sieNomPartie).join(', ')+' a été modifiée sur un autre poste pendant que vous travailliez.\n\nVos dernières modifications sur '+(r.conflits.length>1?'ces éléments':'cet élément')+' n\'ont pas été enregistrées ; tout le reste l\'a été. La page affiche maintenant la version à jour.');
+   await sieRechargerServeur();
+  }
+  sieStorageStatus='Enregistré à '+sieDate();
  }catch(e){console.error('Sauvegarde',e);sieStorageStatus='Échec de sauvegarde : '+e.message;toast(sieStorageStatus)}
  finally{sieSaving=false;sieStorageBadge();if(sieDirty)sieQueueSave()}
 }
@@ -287,11 +314,12 @@ document.addEventListener('change',e=>{
 document.addEventListener('click',()=>{sieQueueSave()},true);
 document.addEventListener('input',()=>{sieQueueSave()},true);
 document.addEventListener('change',()=>{sieQueueSave()},false);
-window.addEventListener('beforeunload',()=>{if(sieReady&&!sieSaving){const payload=JSON.stringify(sieSnapshot());navigator.sendBeacon?.('/api/state/beacon',new Blob([payload],{type:'application/json'}));}});
+window.addEventListener('beforeunload',()=>{if(sieReady&&!sieSaving){const payload=sieCorps();navigator.sendBeacon?.('/api/state/beacon',new Blob([payload],{type:'application/json'}));}});
 
 (async function sieStartup(){
  try{
   const saved=await sieJson('/api/state');
+  sieVersions=saved.versions||{};
   if(saved.data){sieApplySnapshot(saved.data);sieStorageStatus='Données restaurées depuis le serveur local';}
   else sieStorageStatus='Nouvel espace de travail local';
   await sieFetchFiles();
