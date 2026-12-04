@@ -97,7 +97,7 @@ def articles_depuis_dpgf(structure: dict, lot: str | None, doc_id: str, relpath:
         q = _nombre(l.get('qte'))
         out.append({
             'lot': lot or '', 'ordre': len(out) + 1, 'section': str(l.get('section') or titre or '')[:200],
-            'numero': str(l.get('numero') or '')[:40], 'designation': str(l['designation']).strip()[:600],
+            'numero': str(l.get('numero') or '')[:40], 'designation': re.sub(r'^[\s•·▪■\-–*]+', '', str(l['designation'])).strip()[:600],
             'unite': str(l.get('unite') or '').strip()[:20], 'qte_dce': q,
             'famille': famille(l['designation'], titre), 'origine': 'dpgf', 'source_doc': doc_id, 'source_row': l.get('row'),
             'source_relpath': relpath})
