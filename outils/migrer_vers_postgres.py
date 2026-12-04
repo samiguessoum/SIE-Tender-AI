@@ -1,7 +1,10 @@
 """Copie une base SQLite de SIE Tender Intelligence (sie.db) dans la base PostgreSQL du serveur.
 
-Usage (dans le conteneur de l'application, la base PostgreSQL étant vide) :
-    docker compose run --rm -v /chemin/vers/sie.db:/import/sie.db app python outils/migrer_vers_postgres.py /import/sie.db
+Usage (fermer d'abord l'application locale ; la base PostgreSQL doit être vide) :
+    docker compose run --rm -v ~/SIE_data:/import:ro app python outils/migrer_vers_postgres.py /import/sie.db
+
+Le dossier entier est monté en lecture seule : le script copie sie.db ET son journal (sie.db-wal), qui contient
+les dernières modifications, puis lit cette copie.
 
 - Le schéma PostgreSQL est créé par l'application elle-même (mêmes tables que SQLite).
 - Les tables PostgreSQL doivent être vides ; --remplacer les vide d'abord.
@@ -24,7 +27,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import server  # noqa: E402  (crée le schéma PostgreSQL)
 import bdd  # noqa: E402
 
-src = sqlite3.connect(SOURCE)
+import shutil, tempfile  # noqa: E402
+copie = Path(tempfile.mkdtemp()) / 'sie.db'
+for suffixe in ('', '-wal', '-shm'):
+    if (SOURCE.parent / (SOURCE.name + suffixe)).exists():
+        shutil.copy2(SOURCE.parent / (SOURCE.name + suffixe), copie.parent / (copie.name + suffixe))
+src = sqlite3.connect(copie)
 src.row_factory = sqlite3.Row
 tables = [r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
 

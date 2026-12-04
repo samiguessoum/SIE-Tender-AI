@@ -10,3 +10,7 @@ __pycache__
 *.bundle
 *.command
 *.bat
+donnees
+donnees-docker
+.env.*
+!.env.exemple

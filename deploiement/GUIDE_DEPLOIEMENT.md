@@ -81,9 +81,9 @@ Sur le Mac, fermer l'application, puis copier sur la VM le dossier `~/SIE_data` 
 # sur la VM
 mkdir -p /srv/sie-tender/donnees/fichiers
 rsync -a <mac>:SIE_data/files/ /srv/sie-tender/donnees/fichiers/files/
-scp <mac>:SIE_data/sie.db /tmp/sie.db
+mkdir -p /tmp/import && scp '<mac>:SIE_data/sie.db*' /tmp/import/       # la base ET son journal sie.db-wal
 cd /srv/sie-tender/app
-docker compose run --rm -v /tmp/sie.db:/import/sie.db app python outils/migrer_vers_postgres.py /import/sie.db
+docker compose run --rm -v /tmp/import:/import:ro app python outils/migrer_vers_postgres.py /import/sie.db
 docker compose restart app       # recalcule les chemins des fichiers
 ```
 
