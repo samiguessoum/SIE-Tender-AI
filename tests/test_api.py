@@ -287,3 +287,32 @@ def test_correction_et_validation_d_une_information(client):
     assert 'Date limite : 16/12/2099' in ' '.join(p['titre'] for p in client.get('/api/controle/AO10').json()['points'])
     client.post('/api/analyse/AO10/champs', json={'champ': 'date_limite', 'valeur': None, 'verifie': False})
     assert client.get('/api/analyse/AO10').json()['analyse']['fiche']['date_limite']['valeur'].startswith('15/12/2099')
+
+
+def test_chiffrage_depuis_la_dpgf_et_calcul(client):
+    from openpyxl import Workbook
+    wb=Workbook(); ws=wb.active; ws.title='Lot 6'
+    ws.append(['N°','DESIGNATION','Unité','Qté','PU HT','Prix Total HT'])
+    ws.append(['1','ECLAIRAGE']); ws.append(['1.1','Downlight LED 10 W','U',24]); ws.append(['1.2','Câble U1000R2V 3G2,5','ml'])
+    ws.append([None,'TOTAL BASE HT'])
+    mem=io.BytesIO(); wb.save(mem)
+    client.post('/api/files/AO11/upload',files={'file':('DPGF lot 6.xlsx',mem.getvalue(),'application/octet-stream')},data={'category':'dce','relpath':'DCE/DPGF lot 6.xlsx'})
+    assert client.post('/api/chiffrage/AO11/depuis-dpgf',json={'lot':'6'}).status_code==409          # analyse d'abord
+    client.post('/api/analyse/AO11')
+    r=client.post('/api/chiffrage/AO11/depuis-dpgf',json={'lot':'6'}).json()
+    arts=r['articles']
+    assert [a['designation'] for a in arts]==['Downlight LED 10 W','Câble U1000R2V 3G2,5'] and arts[0]['qte_dce']==24
+    assert arts[0]['famille']=='Éclairage' and r['parametres']['coef']==0.3 and r['parametres']['taux_horaire'] is None
+    # paramètres SIE puis saisies : PU = 10 × 1,3 + 0,5 h × 60 € = 43 ; total = 43 × 20 (métré SIE prioritaire)
+    client.put('/api/parametres/chiffrage',json={'taux_horaire':60})
+    a=client.patch(f"/api/chiffrage/AO11/articles/{arts[0]['id']}",json={'prix_fournisseur':10,'heures':0.5,'qte_sie':20}).json()['article']
+    assert a['calcul']['pu_vente']==43 and a['calcul']['total']==860 and a['calcul']['ecart_qte_pct']==-16.7
+    assert client.patch(f"/api/chiffrage/AO11/articles/{arts[0]['id']}",json={'prix_fournisseur':-1}).status_code==400
+    # réglage du dossier, puis réimport de la DPGF : les saisies SIE sont conservées
+    r=client.put('/api/chiffrage/AO11/parametres',json={'coef':0.2}).json()
+    assert r['parametres']['coef']==0.2 and r['articles'][0]['calcul']['pu_vente']==42
+    r=client.post('/api/chiffrage/AO11/depuis-dpgf',json={'lot':'6'}).json()
+    assert r['articles'][0]['prix_fournisseur']==10 and r['articles'][0]['qte_sie']==20 and r['import']['retires']==0
+    r=client.post('/api/chiffrage/AO11/articles',json={'lot':'6','designation':'Bloc autonome BAES','unite':'U','qte_sie':8}).json()
+    assert r['articles'][-1]['famille']=='Éclairage de sécurité' and r['totaux']['6']['articles']==3
+    client.put('/api/parametres/chiffrage',json={'taux_horaire':None})

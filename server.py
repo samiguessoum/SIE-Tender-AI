@@ -32,6 +32,7 @@ import dpgf_acheteur
 import controle_final
 import redaction_ia
 import analyse_ia
+import chiffrage
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get('SIE_DATA_DIR', ROOT / 'data')).resolve()
@@ -113,6 +114,17 @@ def setup():
         # Lectures IA du DCE (fiche du lot, consignes du mémoire, Q/R) : résultat vérifié, mis en cache par empreinte des extraits
         cx.execute('CREATE TABLE IF NOT EXISTS ia_analyses (id INTEGER PRIMARY KEY AUTOINCREMENT, consultation TEXT NOT NULL, tache TEXT NOT NULL, '
                    'lot TEXT NOT NULL DEFAULT \'\', empreinte TEXT NOT NULL, resultat TEXT NOT NULL, created TEXT NOT NULL)')
+        # Chiffrage : une ligne par article d'un lot (issue de la DPGF de l'acheteur, d'un métré importé ou saisie)
+        cx.execute('CREATE TABLE IF NOT EXISTS articles (id INTEGER PRIMARY KEY AUTOINCREMENT, consultation TEXT NOT NULL, lot TEXT NOT NULL DEFAULT \'\', '
+                   'ordre REAL NOT NULL DEFAULT 0, section TEXT NOT NULL DEFAULT \'\', numero TEXT NOT NULL DEFAULT \'\', designation TEXT NOT NULL, '
+                   'unite TEXT NOT NULL DEFAULT \'\', qte_dce REAL, qte_sie REAL, famille TEXT NOT NULL DEFAULT \'Divers\', '
+                   'origine TEXT NOT NULL DEFAULT \'saisie\', source_doc TEXT, source_row INTEGER, source_relpath TEXT, '
+                   'prix_fournisseur REAL, fournisseur TEXT, heures REAL, coef REAL, commentaire TEXT NOT NULL DEFAULT \'\', '
+                   'valide INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL)')
+        cx.execute('CREATE INDEX IF NOT EXISTS articles_consultation ON articles(consultation, lot, ordre)')
+        # Paramètres de SIE (valeurs par défaut) et réglages propres à chaque dossier
+        cx.execute('CREATE TABLE IF NOT EXISTS parametres (cle TEXT PRIMARY KEY, valeur TEXT)')
+        cx.execute('CREATE TABLE IF NOT EXISTS chiffrage_dossiers (consultation TEXT PRIMARY KEY, coef REAL, taux_horaire REAL, updated TEXT NOT NULL)')
         # Corrections manuelles du classement des pièces du DCE (type et/ou lot), réappliquées à chaque analyse
         cx.execute('CREATE TABLE IF NOT EXISTS pieces_corrections (consultation TEXT NOT NULL, relpath TEXT NOT NULL, type TEXT, lot TEXT, '
                    'auteur TEXT NOT NULL DEFAULT \'\', created TEXT NOT NULL, PRIMARY KEY (consultation, relpath))')
@@ -859,6 +871,202 @@ def _dpgf_vue(consultation, row):
     controles['totaux'] = {str(k): v for k, v in controles['totaux'].items()}
     return {'document': row_public(row), 'lot': analyse_dce.detecter_lot(row['relpath']), 'structure': structure,
             'saisies': {str(k): v for k, v in saisies.items()}, 'controles': controles}
+
+
+# ---------------------------------------------------------------------------------------------- chiffrage
+CHAMPS_ARTICLE = {'lot': str, 'section': str, 'numero': str, 'designation': str, 'unite': str, 'qte_dce': float, 'qte_sie': float,
+                  'famille': str, 'prix_fournisseur': float, 'fournisseur': str, 'heures': float, 'coef': float, 'commentaire': str,
+                  'valide': int, 'ordre': float}
+
+
+def _param_globaux():
+    with db() as cx:
+        rows = {r['cle']: r['valeur'] for r in cx.execute("SELECT * FROM parametres WHERE cle LIKE 'chiffrage.%'").fetchall()}
+    f = lambda k: float(rows[k]) if rows.get(k) not in (None, '') else None
+    return {'coef': f('chiffrage.coef'), 'taux_horaire': f('chiffrage.taux_horaire')}
+
+
+def _param_dossier(consultation):
+    with db() as cx:
+        r = cx.execute('SELECT coef, taux_horaire FROM chiffrage_dossiers WHERE consultation=?', (consultation,)).fetchone()
+    return dict(r) if r else None
+
+
+def _valeur_article(k, v):
+    if v is None or v == '':
+        return None if k not in ('lot', 'section', 'numero', 'unite', 'commentaire', 'fournisseur') else ''
+    t = CHAMPS_ARTICLE[k]
+    if t is float:
+        v = float(str(v).replace(',', '.').replace(' ', '').replace('\u202f', ''))
+        if k in ('qte_dce', 'qte_sie', 'prix_fournisseur', 'heures') and v < 0:
+            raise ValueError(k)
+        if k == 'coef' and not (-0.5 <= v <= 5):
+            raise ValueError(k)
+        return v
+    if t is int:
+        return 1 if v in (True, 1, '1', 'true') else 0
+    return str(v).strip()[:600 if k == 'designation' else 200]
+
+
+@app.get('/api/chiffrage/{consultation}')
+def chiffrage_liste(consultation: str):
+    # Articles du dossier avec le prix de vente calculé, paramètres effectifs et totaux par lot.
+    safe_id(consultation)
+    params = chiffrage.parametres_effectifs(_param_globaux(), _param_dossier(consultation))
+    with db() as cx:
+        rows = [dict(r) for r in cx.execute('SELECT * FROM articles WHERE consultation=? ORDER BY lot, ordre, id', (consultation,)).fetchall()]
+    for a in rows:
+        a['calcul'] = chiffrage.calculer(a, params)
+    return {'articles': rows, 'parametres': params, 'dossier': _param_dossier(consultation) or {}, 'totaux': chiffrage.totaux(rows),
+            'familles': chiffrage.NOMS_FAMILLES}
+
+
+@app.post('/api/chiffrage/{consultation}/depuis-dpgf')
+async def chiffrage_depuis_dpgf(consultation: str, request: Request):
+    # Crée (ou met à jour) les articles d'un lot à partir de la ou des DPGF de l'acheteur pour ce lot.
+    # Les saisies de SIE (métrés, heures, prix, coefficient, commentaires) sont conservées pour les lignes déjà connues.
+    safe_id(consultation)
+    body = await request.json()
+    lot = re.sub(r'[^0-9A-Za-z.]', '', str(body.get('lot') or ''))[:12]
+    with db() as cx:
+        an = cx.execute('SELECT resultat FROM analyses WHERE consultation=? ORDER BY id DESC LIMIT 1', (consultation,)).fetchone()
+        docs = {r['relpath']: dict(r) for r in cx.execute("SELECT * FROM documents WHERE consultation=? AND category='dce'", (consultation,)).fetchall()}
+    if not an:
+        raise HTTPException(409, "Lancer d'abord l'analyse du DCE.")
+    inv = [e for e in json.loads(an['resultat']).get('inventaire') or [] if e['type'] == 'DPGF' and not e.get('doublon_de')
+           and not e.get('ancienne_version') and e['relpath'] in docs and docs[e['relpath']]['filename'].lower().endswith(DPGF_EXT)]
+    choix = [e for e in inv if str(e.get('lot') or '') == lot] or [e for e in inv if not e.get('lot')]
+    if not choix:
+        raise HTTPException(404, f"Aucune DPGF lisible (.xlsx) pour le lot {lot or '—'} dans le DCE.")
+    nouveaux, erreurs = [], []
+    for e in choix:
+        row = docs[e['relpath']]
+        try:
+            structure = dpgf_acheteur.lire(row['storepath'])
+        except Exception as exc:
+            erreurs.append({'fichier': e['relpath'].rsplit('/', 1)[-1], 'erreur': str(exc)})
+            continue
+        arts = chiffrage.articles_depuis_dpgf(structure, lot, row['id'], e['relpath'])
+        if len(choix) > 1:
+            court = re.sub(r'\.(xlsx|xlsm)$', '', e['relpath'].rsplit('/', 1)[-1], flags=re.I)[:60]
+            for a in arts:
+                a['section'] = (court + ' › ' + a['section']).strip(' ›')
+        nouveaux += arts
+    if not nouveaux:
+        raise HTTPException(422, 'Aucun article lisible dans la DPGF : ' + '; '.join(x['erreur'] for x in erreurs))
+    ts = timestamp()
+    with LOCK, db() as cx:
+        anciens = {(r['source_doc'], r['source_row']): dict(r) for r in cx.execute(
+            "SELECT * FROM articles WHERE consultation=? AND lot=? AND origine='dpgf'", (consultation, lot)).fetchall()}
+        gardes = set()
+        for i, a in enumerate(nouveaux, 1):
+            v = anciens.get((a['source_doc'], a['source_row']))
+            if v:
+                gardes.add(v['id'])
+                cx.execute('UPDATE articles SET ordre=?, section=?, numero=?, designation=?, unite=?, qte_dce=?, source_relpath=?, updated=? WHERE id=?',
+                           (i, a['section'], a['numero'], a['designation'], a['unite'], a['qte_dce'], a['source_relpath'], ts, v['id']))
+            else:
+                cx.execute('INSERT INTO articles(consultation,lot,ordre,section,numero,designation,unite,qte_dce,famille,origine,source_doc,source_row,source_relpath,updated) '
+                           'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', (consultation, lot, i, a['section'], a['numero'], a['designation'], a['unite'],
+                                                                    a['qte_dce'], a['famille'], 'dpgf', a['source_doc'], a['source_row'], a['source_relpath'], ts))
+        retires = [k for k, v in anciens.items() if v['id'] not in gardes]
+        for k in retires:
+            cx.execute('DELETE FROM articles WHERE id=?', (anciens[k]['id'],))
+    journaliser(consultation, 'chiffrage_depuis_dpgf', {'lot': lot, 'articles': len(nouveaux), 'fichiers': [e['relpath'].rsplit('/', 1)[-1] for e in choix],
+                                                         'retires': len(retires), 'erreurs': erreurs})
+    return {**chiffrage_liste(consultation), 'import': {'articles': len(nouveaux), 'fichiers': len(choix), 'retires': len(retires), 'erreurs': erreurs}}
+
+
+@app.post('/api/chiffrage/{consultation}/articles')
+async def chiffrage_ajouter(consultation: str, request: Request):
+    safe_id(consultation)
+    body = await request.json()
+    try:
+        a = {k: _valeur_article(k, body.get(k)) for k in CHAMPS_ARTICLE if k in body}
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, f'Valeur invalide : {exc}')
+    if not a.get('designation'):
+        raise HTTPException(400, 'Désignation obligatoire')
+    a.setdefault('famille', chiffrage.famille(a['designation'], a.get('section', '')))
+    with LOCK, db() as cx:
+        if 'ordre' not in a:
+            a['ordre'] = (cx.execute('SELECT MAX(ordre) FROM articles WHERE consultation=? AND lot=?', (consultation, a.get('lot', ''))).fetchone()[0] or 0) + 1
+        cols = list(a) + ['consultation', 'origine', 'updated']
+        cx.execute(f"INSERT INTO articles({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                   [*a.values(), consultation, str(body.get('origine') or 'saisie')[:20], timestamp()])
+    return chiffrage_liste(consultation)
+
+
+@app.patch('/api/chiffrage/{consultation}/articles/{article_id}')
+async def chiffrage_modifier(consultation: str, article_id: int, request: Request):
+    safe_id(consultation)
+    body = await request.json()
+    try:
+        a = {k: _valeur_article(k, v) for k, v in body.items() if k in CHAMPS_ARTICLE}
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, f'Valeur invalide : {exc}')
+    if not a:
+        raise HTTPException(400, 'Rien à modifier')
+    if 'designation' in a and not a['designation']:
+        raise HTTPException(400, 'Désignation obligatoire')
+    with LOCK, db() as cx:
+        n = cx.execute(f"UPDATE articles SET {', '.join(k + '=?' for k in a)}, updated=? WHERE consultation=? AND id=?",
+                       [*a.values(), timestamp(), consultation, article_id]).rowcount
+    if not n:
+        raise HTTPException(404, 'Article introuvable')
+    params = chiffrage.parametres_effectifs(_param_globaux(), _param_dossier(consultation))
+    with db() as cx:
+        r = dict(cx.execute('SELECT * FROM articles WHERE id=?', (article_id,)).fetchone())
+    r['calcul'] = chiffrage.calculer(r, params)
+    return {'article': r}
+
+
+@app.delete('/api/chiffrage/{consultation}/articles/{article_id}')
+def chiffrage_supprimer(consultation: str, article_id: int):
+    safe_id(consultation)
+    with LOCK, db() as cx:
+        n = cx.execute('DELETE FROM articles WHERE consultation=? AND id=?', (consultation, article_id)).rowcount
+    if not n:
+        raise HTTPException(404, 'Article introuvable')
+    return {'ok': True}
+
+
+@app.get('/api/parametres/chiffrage')
+def parametres_chiffrage():
+    return chiffrage.parametres_effectifs(_param_globaux(), None)
+
+
+@app.put('/api/parametres/chiffrage')
+async def parametres_chiffrage_maj(request: Request):
+    # Valeurs par défaut de SIE : coefficient (0,30 = 30 %) et taux horaire de main-d'œuvre (€/h)
+    body = await request.json()
+    try:
+        vals = {k: (None if body.get(k) in (None, '') else float(str(body[k]).replace(',', '.'))) for k in ('coef', 'taux_horaire') if k in body}
+    except ValueError:
+        raise HTTPException(400, 'Nombre attendu')
+    if vals.get('coef') is not None and not (0 <= vals['coef'] <= 5) or vals.get('taux_horaire') is not None and not (0 <= vals['taux_horaire'] <= 1000):
+        raise HTTPException(400, 'Valeur hors limites')
+    with LOCK, db() as cx:
+        for k, v in vals.items():
+            cx.execute('INSERT INTO parametres(cle,valeur) VALUES (?,?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur', ('chiffrage.' + k, None if v is None else str(v)))
+    return parametres_chiffrage()
+
+
+@app.put('/api/chiffrage/{consultation}/parametres')
+async def chiffrage_parametres_dossier(consultation: str, request: Request):
+    # Réglages propres au dossier (vide = valeur de Paramètres)
+    safe_id(consultation)
+    body = await request.json()
+    try:
+        coef = None if body.get('coef') in (None, '') else float(str(body['coef']).replace(',', '.'))
+        taux = None if body.get('taux_horaire') in (None, '') else float(str(body['taux_horaire']).replace(',', '.'))
+    except ValueError:
+        raise HTTPException(400, 'Nombre attendu')
+    with LOCK, db() as cx:
+        cx.execute('INSERT INTO chiffrage_dossiers(consultation,coef,taux_horaire,updated) VALUES (?,?,?,?) ON CONFLICT(consultation) '
+                   'DO UPDATE SET coef=excluded.coef, taux_horaire=excluded.taux_horaire, updated=excluded.updated', (consultation, coef, taux, timestamp()))
+    journaliser(consultation, 'chiffrage_parametres', {'coef': coef, 'taux_horaire': taux})
+    return chiffrage_liste(consultation)
 
 
 @app.get('/api/dpgf/{consultation}')
