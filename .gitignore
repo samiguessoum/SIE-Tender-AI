@@ -27,3 +27,5 @@ DCE_TEST/
 .env
 donnees/
 donnees-docker/
+sauvegardes/
+.sie_version

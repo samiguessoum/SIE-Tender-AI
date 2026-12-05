@@ -1,0 +1,54 @@
+# SIE Tender Intelligence — hébergement d'essai sur un VPS qui a déjà son propre proxy HTTPS (ports 80/443).
+# Ne pas lancer à la main : utiliser ./sie.sh (installer, maj, etat, journaux, sauvegarder…).
+#
+# Différences avec docker-compose.yml (serveur de SIE) :
+#   - pas de Caddy : le proxy déjà présent sur le VPS (nginx, Caddy, Traefik…) reçoit sie.<domaine> en HTTPS
+#     et le renvoie vers ${SIE_ECOUTE}:${SIE_PORT} (127.0.0.1 par défaut), seule porte d'entrée de l'application ;
+#   - comptes locaux (pas d'annuaire Windows) ;
+#   - noms de projet, de réseau et de volumes propres : aucun conflit avec les autres logiciels du VPS.
+name: ${COMPOSE_PROJECT_NAME:-sie-tender}
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: sie
+      POSTGRES_USER: sie
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?définir POSTGRES_PASSWORD dans .env (./sie.sh installer le fait)}
+      TZ: Europe/Paris
+    volumes:
+      - ${SIE_DONNEES:-./donnees}/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sie -d sie"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    # la base n'a aucun port ouvert : seule l'application la joint, par le réseau interne du projet
+
+  app:
+    build: .
+    image: sie-tender:${SIE_VERSION:-latest}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      SIE_DATABASE_URL: postgresql://sie:${POSTGRES_PASSWORD}@db:5432/sie
+      SIE_DATA_DIR: /data
+      SIE_AUTH: locale
+      SIE_HTTPS: "1"
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-}
+      TZ: Europe/Paris
+    volumes:
+      - ${SIE_DONNEES:-./donnees}/fichiers:/data
+    ports:
+      # uniquement sur la machine elle-même : Internet passe obligatoirement par le proxy HTTPS du VPS
+      - "${SIE_ECOUTE:-127.0.0.1}:${SIE_PORT:-8090}:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 20s

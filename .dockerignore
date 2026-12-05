@@ -14,3 +14,5 @@ donnees
 donnees-docker
 .env.*
 !.env.exemple
+sauvegardes
+.sie_version

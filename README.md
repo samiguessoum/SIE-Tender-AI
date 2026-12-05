@@ -127,7 +127,7 @@ puis relancer `LANCER_MAC.command`. Sans clé, l'outil fonctionne normalement, s
 ## Installation sur un serveur (PostgreSQL + Docker)
 
 Le poste local fonctionne avec SQLite (`LANCER_MAC.command`). Sur un serveur, l'application tourne avec Docker et
-PostgreSQL : voir [`deploiement/GUIDE_DEPLOIEMENT.md`](deploiement/GUIDE_DEPLOIEMENT.md). Le même code sert aux deux :
+PostgreSQL : voir [`deploiement/GUIDE_DEPLOIEMENT.md`](deploiement/GUIDE_DEPLOIEMENT.md). Le même code sert aux deux : Hébergement d'essai sur un VPS (à côté d'autres logiciels) : [`deploiement/VPS.md`](deploiement/VPS.md) et `./sie.sh`.
 la base est choisie par la variable `SIE_DATABASE_URL` (voir `bdd.py`).
 
 - Démarrer : `cp .env.exemple .env` (à remplir), puis `docker compose up -d --build`

@@ -632,8 +632,24 @@ def droit_requis(methode: str, chemin: str) -> str:
 
 
 def _ip(request) -> str:
+    # Derrière un proxy, la DERNIÈRE adresse de X-Forwarded-For est celle que le proxy a vue ; les précédentes
+    # viennent du client et peuvent être inventées (elles ne servent donc pas à limiter les essais).
     fw = request.headers.get('x-forwarded-for', '')
-    return (fw.split(',')[0].strip() if fw else (request.client.host if request.client else ''))[:64]
+    return (fw.split(',')[-1].strip() if fw else (request.client.host if request.client else ''))[:64]
+
+
+HTTPS_FORCE = os.environ.get('SIE_HTTPS') == '1'      # derrière un proxy HTTPS (VPS) : cookies « Secure », HSTS
+
+
+@app.middleware('http')
+async def entetes_securite(request: Request, call_next):
+    r = await call_next(request)
+    r.headers.setdefault('X-Content-Type-Options', 'nosniff')
+    r.headers.setdefault('X-Frame-Options', 'SAMEORIGIN')
+    r.headers.setdefault('Referrer-Policy', 'same-origin')
+    if HTTPS_FORCE:
+        r.headers.setdefault('Strict-Transport-Security', 'max-age=31536000')
+    return r
 
 
 def _session(jeton):
@@ -736,7 +752,7 @@ async def connexion(request: Request):
     finally:
         UTILISATEUR.reset(jt)
     r = JSONResponse({'ok': True, 'nom': infos['nom'] or ident, 'role': infos['role']})
-    https = request.url.scheme == 'https' or request.headers.get('x-forwarded-proto') == 'https'
+    https = HTTPS_FORCE or request.url.scheme == 'https' or request.headers.get('x-forwarded-proto') == 'https'
     r.set_cookie(auth.COOKIE, jeton, max_age=auth.DUREE_SESSION, httponly=True, samesite='lax', secure=https, path='/')
     return r
 
