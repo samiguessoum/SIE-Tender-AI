@@ -1,4 +1,4 @@
-# Hébergement d'essai sur un VPS (sie.wendytechnology.fr)
+# Hébergement d'essai sur un VPS
 
 Pour la période de tests avec les équipes de SIE, avant l'installation sur leur serveur. L'outil tourne dans Docker
 à côté des autres logiciels du VPS ; le proxy HTTPS déjà en place (ports 80/443) lui transmet le sous-domaine.
@@ -10,7 +10,7 @@ Internet ──HTTPS──> proxy du VPS (nginx / Caddy / Traefik) ──> 127.0
 
 ## Première installation (une fois)
 
-1. **DNS** : chez le gestionnaire du domaine, un enregistrement `A` : `sie.wendytechnology.fr` → IP publique du VPS.
+1. **DNS** : chez le gestionnaire du domaine, un enregistrement `A` : le sous-domaine choisi (ex. `sie.mondomaine.fr`) → IP publique du VPS.
 2. **Clé de déploiement** (lecture seule sur le dépôt privé), sur le VPS :
    ```bash
    ssh-keygen -t ed25519 -f ~/.ssh/sie_deploy -N "" -C "vps-sie-tender"
@@ -25,7 +25,7 @@ Internet ──HTTPS──> proxy du VPS (nginx / Caddy / Traefik) ──> 127.0
 3. **Installer** : `./sie.sh installer` (domaine, port interne libre, mot de passe de base aléatoire, démarrage,
    premier compte administrateur), puis ajouter au proxy la configuration affichée (`./sie.sh proxy` la réaffiche)
    et obtenir le certificat Let's Encrypt.
-4. Ouvrir `https://sie.wendytechnology.fr`, se connecter, créer les comptes des testeurs dans Paramètres › Comptes.
+4. Ouvrir l'adresse `https://` du sous-domaine, se connecter, créer les comptes des testeurs dans Paramètres › Comptes.
 5. Sauvegarde de nuit : `crontab -e` et la ligne affichée à la fin de l'installation.
 
 ## Au quotidien

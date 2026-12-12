@@ -85,6 +85,7 @@ static/app.js                 Fonctions d'origine de la maquette
 static/integration.js         Persistance et fonctionnalités réelles ajoutées
 static/modele_DPGF_SIE.xlsx   Modèle DPGF intégré à la maquette d'origine
 docs/                         Maquette et spécifications originales
+docs/livrables/               Manuel utilisateur et cahier de tests (Word et Markdown)
 tests/                        Tests de base de l'API
 data/                         Base et documents créés à l'usage
 ```
@@ -134,3 +135,8 @@ la base est choisie par la variable `SIE_DATABASE_URL` (voir `bdd.py`).
 - Tester sur PostgreSQL : `docker compose -f docker-compose.tests.yml run --rm --build tests`
 - Reprendre une base SQLite : `outils/migrer_vers_postgres.py`
 - Hébergement d'essai sur un VPS (à côté d'autres logiciels) : [`deploiement/VPS.md`](deploiement/VPS.md) et `./sie.sh`
+
+## Livrables
+
+- Manuel utilisateur : [`docs/livrables/Manuel_utilisateur.md`](docs/livrables/Manuel_utilisateur.md) (version Word à côté)
+- Cahier de tests et de validation : [`docs/livrables/Cahier_de_tests_et_de_validation.md`](docs/livrables/Cahier_de_tests_et_de_validation.md) (version Word à côté)

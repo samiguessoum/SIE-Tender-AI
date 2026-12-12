@@ -54,7 +54,7 @@ cmd_installer() {
   if [ -f .env ]; then
     info "Fichier .env déjà présent : réglages conservés."
   else
-    read -rp "Nom de domaine de l'outil [sie.wendytechnology.fr] : " dom; dom="${dom:-sie.wendytechnology.fr}"
+    read -rp "Nom de domaine de l'outil (ex. sie.mondomaine.fr) : " dom; [ -n "$dom" ] || stop "Nom de domaine obligatoire"
     port=8090; while ! port_libre "$port"; do port=$((port + 1)); done
     read -rp "Port interne de l'application [$port] : " p; port="${p:-$port}"
     port_libre "$port" || stop "Le port $port est déjà utilisé sur ce VPS"
