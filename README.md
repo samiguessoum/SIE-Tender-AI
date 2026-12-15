@@ -11,7 +11,7 @@ SIE Tender AI couvre une consultation de bout en bout, en 10 onglets : dépôt d
 | Livrable | Où le trouver |
 | --- | --- |
 | Code source | Ce dépôt |
-| Présentation de la soutenance (texte de l'oral et script détaillé slide par slide) | [`docs/livrables/soutenance/`](docs/livrables/soutenance/) |
+| Présentation de la soutenance (texte de l'oral, slide par slide) | [`docs/livrables/soutenance/`](docs/livrables/soutenance/) |
 | Vidéo de démonstration (3 min, données fictives) | [`docs/livrables/SIE_Tender_AI_video_demonstration.mp4`](docs/livrables/SIE_Tender_AI_video_demonstration.mp4) |
 | Manuel utilisateur | [`docs/livrables/Manuel_utilisateur.md`](docs/livrables/Manuel_utilisateur.md) (et `.docx`) |
 | Cahier de tests et de validation (réussis, échoués, pistes de résolution) | [`docs/livrables/Cahier_de_tests_et_de_validation.md`](docs/livrables/Cahier_de_tests_et_de_validation.md) (et `.docx`) |
