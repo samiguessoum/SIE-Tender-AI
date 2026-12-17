@@ -29,6 +29,23 @@ _CHAMPS = [
      "Le mémoire technique est-il soumis à une limite de pages ou à un cadre de réponse imposé ?"),
 ]
 
+_DELAI_MARCHE = re.compile(r"d[ée]lais? (?:global |globaux )?d'ex[ée]cution(?: des travaux| du march[ée])?\s*(?:est|sont|de|:|fix[ée]s?(?: [àa])?)[^.]{0,40}?(\d{1,2})\s*mois", re.I)
+_MOTS_CHAMP = {'criteres': r'crit[èe]res?|pond[ée]ration', 'delai_execution': r"d[ée]lai d'ex[ée]cution|dur[ée]e des travaux",
+               'visite': r'visite', 'forme_prix': r'forme du prix|forfaitaire|prix unitaire|r[ée]vision', 'variantes': r'variante|\bpse\b',
+               'memoire_pages': r'm[ée]moire|cadre de r[ée]ponse'}
+
+
+def _nom(chemin) -> str:
+    return str(chemin or '').rsplit('/', 1)[-1]
+
+
+def _dans_le_texte(k: str, analyse: dict) -> bool:
+    if k == 'delai_execution':
+        return any(_DELAI_MARCHE.search(c['texte']) or re.search(r"(?:d[ée]lai|dur[ée]e)[^.]{0,80}\b\d{1,3}\s*(?:mois|semaines|jours)", c['texte'], re.I)
+                   for c in analyse.get('contraintes') or [] if c['theme'] == 'Délais')
+    return False
+
+
 _FLOU = re.compile(r"en coordination|[àa] d[ée]finir|le cas [ée]ch[ée]ant|[ée]ventuellement|en accord avec|si n[ée]cessaire|"
                    r"selon (?:les )?besoins?|ou (?:par )?le lot|[àa] pr[ée]ciser", re.I)
 
@@ -53,24 +70,31 @@ def proposer(analyse: dict, lots_retenus: list[str] | None = None) -> list[dict]
 
     # 1. Informations manquantes
     cadre = (f.get('trame_memoire') or {}).get('statut') == 'extrait' or any(e.get('type') == 'CRT' for e in analyse.get('inventaire') or [])
+    qr = analyse.get('questions_reponses') or []
     for k, prio, probleme, formulation in _CHAMPS:
         if k == 'memoire_pages' and cadre:
             continue
-        if (f.get(k) or {}).get('statut') != 'extrait':
-            out.append(_q('champ:' + k, '', prio, probleme, formulation, 'Règlement de consultation (information absente)'))
+        if (f.get(k) or {}).get('statut') == 'extrait':
+            continue
+        if _dans_le_texte(k, analyse):
+            continue            # l'information est dans une pièce lue (règle d'extraction à revoir), pas une question à l'acheteur
+        deja = [q for q in qr if re.search(_MOTS_CHAMP.get(k, r'$^'), (q.get('question') or '') + ' ' + (q.get('reponse') or ''), re.I)]
+        if deja:
+            continue            # l'acheteur a déjà répondu sur ce point dans les questions-réponses
+        out.append(_q('champ:' + k, '', prio, probleme, formulation, 'Règlement de consultation (information absente)'))
 
     # 2. Incohérences entre pièces : délais d'exécution différents
     delais = {}
     for c in analyse.get('contraintes') or []:
-        if c['theme'] == 'Délais':
-            m = re.search(r"d[ée]lai[^.]{0,60}?(\d{1,2})\s*mois", c['texte'], re.I)
-            if m:
+        if c['theme'] == 'Délais' and not c.get('lot'):
+            m = _DELAI_MARCHE.search(c['texte'])
+            if m and not re.search(r"sup[ée]rieur|inf[ée]rieur|au moins|plus de|moins de|\bsi\b|avance|p[ée]nalit|prolong", c['texte'], re.I):
                 delais.setdefault(int(m.group(1)), c)
     if len(delais) > 1:
         vals = sorted(delais)
         a, b = delais[vals[0]], delais[vals[-1]]
         out.append(_q('incoherence:delai', '', 'haute',
-                      f"Délais d'exécution différents selon les pièces : {', '.join(f'{v} mois ({delais[v]['source'].rsplit('/', 1)[-1]})' for v in vals)}.",
+                      "Délais d'exécution différents selon les pièces : " + ', '.join(f"{v} mois ({_nom(delais[v]['source'])})" for v in vals) + '.',
                       f"Les pièces du DCE indiquent des délais d'exécution différents ({' et '.join(f'{v} mois' for v in vals)}). "
                       "Pouvez-vous confirmer le délai contractuel à retenir et la pièce qui prévaut ?", a['source'], a['page']))
 
@@ -87,10 +111,6 @@ def proposer(analyse: dict, lots_retenus: list[str] | None = None) -> list[dict]
             out.append(_q('vide:' + piece, '', 'haute', a.get('detail') or t,
                           f"La pièce « {piece} » du DCE est vide (0 octet). Pouvez-vous la remettre à disposition sur le profil acheteur ?",
                           a.get('source'), a.get('page')))
-        elif t.startswith('Pièces ajoutées au DCE'):
-            out.append(_q('ajout:' + str(a.get('page')) + piece, '', 'moyenne', a.get('detail') or t,
-                          "Une réponse aux questions annonce l'ajout de pièces au DCE. Pouvez-vous confirmer la liste des pièces ajoutées "
-                          "et la version du DCE à prendre en compte ?", a.get('source'), a.get('page')))
 
     # 4. Pièces absentes pour un lot retenu (CCTP, DPGF)
     inv = [e for e in analyse.get('inventaire') or [] if not e.get('doublon_de') and not e.get('ancienne_version')]
@@ -130,3 +150,71 @@ def proposer(analyse: dict, lots_retenus: list[str] | None = None) -> list[dict]
             vues.add(q['cle'])
             uniques.append(q)
     return uniques
+
+
+# --------------------------------------------------------------------------- vérification et compléments par l'IA
+SYSTEME_IA = """Tu prépares les questions qu'une entreprise d'électricité (SIE) va poser à un acheteur public avant la date limite.
+Tu disposes d'extraits du dossier de consultation [S1], [S2]… et des questions-réponses déjà publiées [Q1], [Q2]… Règles impératives :
+1. Écarte une question proposée si la réponse figure déjà dans un extrait ou une Q/R publiée : cite cet extrait.
+2. Garde les autres et reformule-les si besoin : courtes, précises, polies, en citant la pièce et l'article ou la page.
+3. Ajoute au plus 6 questions nouvelles sur de vraies ambiguïtés, contradictions ou informations manquantes des extraits,
+   chacune avec l'extrait qui la justifie. Pas de question sur le prix de SIE ni sur des choix internes à SIE.
+4. N'invente rien. Réponds en français, uniquement en JSON."""
+
+
+def demande_ia(questions: list[dict], extraits: list[dict], qr: list[dict], lots: str) -> str:
+    blocs = '\n\n'.join(f"[S{i}] {_nom(e['source'])} — page {e['page']}\n{e['texte']}" for i, e in enumerate(extraits, 1))
+    blocs_qr = '\n'.join(f"[Q{i}] Q/R n°{q.get('num')} : {(q.get('question') or '')[:300]} — Réponse : {(q.get('reponse') or '')[:400]}"
+                         for i, q in enumerate(qr, 1))
+    props = '\n'.join(f"- id {q['id']} (lot {q['lot'] or 'tous'}, {q['priorite']}) : {q['formulation']}" for q in questions)
+    return f"""Lots auxquels SIE répond : {lots or 'tous (marché non alloti)'}
+
+QUESTIONS PROPOSÉES PAR LES RÈGLES :
+{props or '- aucune'}
+
+Format JSON attendu :
+{{"verdicts": [{{"id": 12, "decision": "garder|ecarter", "raison": "phrase courte", "formulation": "question reformulée", "sources": ["S3"]}}],
+ "nouvelles": [{{"lot": "3 ou vide", "probleme": "ce qui est ambigu", "formulation": "question prête à transmettre", "priorite": "haute|moyenne|basse", "sources": ["S5"]}}]}}
+
+QUESTIONS-RÉPONSES DÉJÀ PUBLIÉES :
+{blocs_qr or 'aucune'}
+
+EXTRAITS DU DCE :
+
+{blocs or 'aucun'}"""
+
+
+def verifier_ia(donnees: dict, ids: set, extraits: list[dict], qr: list[dict]) -> tuple[list[dict], list[dict]]:
+    def sources(el):
+        out = []
+        for x in el.get('sources') or []:
+            m = re.match(r'\s*([SQ])(\d+)', str(x))
+            if not m:
+                continue
+            n = int(m.group(2))
+            if m.group(1) == 'S' and 1 <= n <= len(extraits):
+                out.append({'source': extraits[n - 1]['source'], 'page': extraits[n - 1]['page']})
+            elif m.group(1) == 'Q' and 1 <= n <= len(qr):
+                out.append({'source': qr[n - 1].get('source') or 'Questions-réponses', 'page': qr[n - 1].get('page'), 'qr': str(qr[n - 1].get('num'))})
+        return out
+    verdicts = []
+    for v in donnees.get('verdicts') or []:
+        try:
+            qid = int(v.get('id'))
+        except (TypeError, ValueError):
+            continue
+        if qid in ids and v.get('decision') in ('garder', 'ecarter'):
+            src = sources(v)
+            if v['decision'] == 'ecarter' and not src:
+                continue            # écarter exige la preuve que la réponse existe déjà
+            verdicts.append({'id': qid, 'decision': v['decision'], 'raison': str(v.get('raison') or '')[:300],
+                             'formulation': str(v.get('formulation') or '').strip()[:1000], 'sources': src})
+    nouvelles = []
+    for n in (donnees.get('nouvelles') or [])[:6]:
+        src = sources(n)
+        if not src or not str(n.get('formulation') or '').strip():
+            continue                # une question nouvelle doit s'appuyer sur un extrait réellement envoyé
+        nouvelles.append({'lot': _code(n.get('lot')), 'probleme': str(n.get('probleme') or '')[:400], 'formulation': str(n['formulation']).strip()[:1000],
+                          'priorite': n.get('priorite') if n.get('priorite') in PRIORITES else 'moyenne', 'sources': src})
+    return verdicts, nouvelles
+

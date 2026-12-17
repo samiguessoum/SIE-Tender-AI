@@ -535,3 +535,11 @@ def test_points_structurants_sans_bruit():
     vus = []
     assert not A._deja_vu("Structure 2 macro lots Délai 18 mois Développement durable Clause sociale", vus)
     assert A._deja_vu("2 macro lots Délai 18 mois Développement durable Clause sociale - Clause environnementale", vus)
+
+
+def test_clause_d_insertion_niee_non_retenue(tmp_path):
+    d = tmp_path / 'DCE'
+    d.mkdir()
+    (d / 'CCAP.txt').write_text("CLAUSE D'INSERTION SOCIALE. Le marché ne fait pas l'objet d'une clause de réinsertion sociale.\n", encoding='utf-8')
+    r = A.analyser(_documents_depuis_dossier(d), cache_dir=tmp_path / 'c')
+    assert not any(x['theme'] == 'Insertion sociale' for x in r['rse'])

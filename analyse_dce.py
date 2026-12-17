@@ -1483,6 +1483,9 @@ _RSE = [
 ]
 
 
+_NEGATION = re.compile(r"ne (?:fait|comporte|pr[ée]voit|contient) pas|n'(?:est|a) pas (?:soumis|pr[ée]vu)|pas de clause|sans clause|non applicable|sans objet|ne s'inscrit pas", re.I)
+
+
 def clauses_rse(corpus, fiche) -> list:
     """Passages RSE, insertion et environnement (RC, CCAP, cadre de réponse, AE, CCTP) et critères notés sur ces thèmes."""
     out, vues, proches = [], set(), []
@@ -1495,6 +1498,8 @@ def clauses_rse(corpus, fiche) -> list:
                     if len(ph) < 30 or cle in vues or _ligne_de_tableau(ph) or _bruit(ph) or _deja_vu(ph, proches) or sum(1 for x in out if x['theme'] == theme) >= 6:
                         continue
                     vues.add(cle)
+                    if _NEGATION.search(ph):
+                        continue        # « le marché ne fait pas l'objet d'une clause d'insertion » : pas une exigence
                     out.append({'theme': theme, 'texte': ph, 'source': d['relpath'], 'page': i, 'lot': d['lot']})
     crit = (fiche.get('criteres') or {}).get('valeur') or []
     for c in crit:

@@ -123,6 +123,21 @@ N'écris rien qui ne soit pas dans les extraits ; si une liste n'a rien, laisse-
         'k': 4,
         'consigne': '',
     },
+    'questions': {
+        'titre': "Questions à la maîtrise d'ouvrage",
+        'types': ('RC', 'CCAP', 'CRT', 'CCTC', 'CCTP'),
+        'requetes': [
+            "à préciser à définir sous réserve le cas échéant éventuellement si nécessaire",
+            "limites de prestations à la charge de lot interfaces en coordination avec",
+            "variante prestations supplémentaires éventuelles option tranche optionnelle",
+            "visite obligatoire délai d'exécution période de préparation date limite",
+            "quantités indicatives estimation non contractuelle à vérifier sur site",
+            "contradiction différent incohérence en cas de discordance prévaut",
+            "pénalités retenue de garantie avance révision des prix",
+        ],
+        'k': 3,
+        'consigne': '',
+    },
     'qr_lot': {
         'titre': 'Questions-réponses du lot',
         'types': ('QR',),
@@ -164,7 +179,7 @@ def selectionner(tache: str, inventaire: list[dict], lot: str | None, pages_de, 
     if tache in ('fiche_lot', 'articles_manquants') and lot:
         propres = [e for e in pieces if str(e.get('lot') or '') == lot]
         pieces = propres or [e for e in pieces if not e.get('lot')]
-    elif tache in ('planning', 'equipe') and lot:
+    elif tache in ('planning', 'equipe', 'questions') and lot:
         pieces = [e for e in pieces if not e.get('lot') or str(e['lot']) == lot]      # pièces communes + pièces du lot
     extraits = []
     for e in pieces:

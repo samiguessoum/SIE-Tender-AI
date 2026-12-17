@@ -3673,6 +3673,64 @@ def questions_proposer(consultation: str):
     return {**_questions(consultation), 'ajoutees': ajoutees, 'retirees': retirees}
 
 
+@app.post('/api/questions/{consultation}/ia')
+async def questions_ia(consultation: str):
+    # Vérification par l'IA : écarte ce que le DCE ou les Q/R publiées règlent déjà (preuve citée), reformule le reste,
+    # ajoute de vraies ambiguïtés sourcées. Extraits des pièces de l'acheteur seulement (jamais de prix ni de pièce SIE).
+    safe_id(consultation)
+    fournisseur = _ia()
+    if fournisseur is None:
+        raise HTTPException(503, "IA non configurée : ajouter OPENAI_API_KEY dans ~/SIE_data/ia.env puis relancer.")
+    with db() as cx:
+        an = cx.execute('SELECT resultat FROM analyses WHERE consultation=? ORDER BY id DESC LIMIT 1', (consultation,)).fetchone()
+        docs = {r['relpath']: dict(r) for r in cx.execute("SELECT * FROM documents WHERE consultation=? AND category='dce'", (consultation,)).fetchall()}
+    if not an:
+        raise HTTPException(409, "Lancer d'abord l'analyse du DCE.")
+    resultat = json.loads(an['resultat'])
+    fiche = _lots_fiche(consultation)
+    retenus = [re.sub(r'^\D+', '', str(l.get('code') or l.get('numero'))).lstrip('0') for l in fiche.get('lots') or [] if l.get('retenu')]
+    lecteur = analyse_dce.Lecteur(DATA / 'texte')
+    extraits = analyse_ia.selectionner('questions', resultat.get('inventaire') or [], (retenus[0] if len(retenus) == 1 else None),
+                                       lambda rel: lecteur.pages(docs[rel]) if rel in docs else [], plafond=16000)
+    qr = [q for q in resultat.get('questions_reponses') or []][:80]
+    en_cours = [q for q in _questions(consultation)['questions'] if q['statut'] == 'Proposée']
+    texte = questions_moa.demande_ia(en_cours, extraits, qr, ', '.join(retenus))
+    try:
+        rep = await asyncio.to_thread(fournisseur.generer, questions_moa.SYSTEME_IA, texte)
+        verdicts, nouvelles = questions_moa.verifier_ia(equipe.parse_json(rep['texte']), {q['id'] for q in en_cours}, extraits, qr)
+    except (ValueError, json.JSONDecodeError):
+        raise HTTPException(502, "Réponse de l'IA illisible : relancer.")
+    except Exception as exc:
+        raise HTTPException(502, f"Appel à l'IA impossible : {exc}")
+    ts, ecartees, reformulees, ajoutees = timestamp(), 0, 0, 0
+    with LOCK, db() as cx:
+        for v in verdicts:
+            q = next(x for x in en_cours if x['id'] == v['id'])
+            s0 = v['sources'][0] if v['sources'] else {}
+            if v['decision'] == 'ecarter':
+                cx.execute("UPDATE questions_moa SET statut='Écartée', probleme=?, updated=? WHERE id=?",
+                           ((q['probleme'] + ' — ' if q['probleme'] else '') + 'Écartée par l\'IA : ' + v['raison'] + (f" (Q/R n°{s0['qr']})" if s0.get('qr') else f" ({s0.get('source', '').rsplit('/', 1)[-1]} p.{s0.get('page')})"), ts, q['id']))
+                ecartees += 1
+            elif v['formulation'] and not q['modifie'] and v['formulation'] != q['formulation']:
+                cx.execute('UPDATE questions_moa SET formulation=?, updated=? WHERE id=?', (v['formulation'], ts, q['id']))
+                reformulees += 1
+        n = cx.execute('SELECT COALESCE(MAX(ordre),0) AS m FROM questions_moa WHERE consultation=?', (consultation,)).fetchone()['m']
+        existantes = {r['formulation'] for r in cx.execute('SELECT formulation FROM questions_moa WHERE consultation=?', (consultation,)).fetchall()}
+        for x in nouvelles:
+            if x['formulation'] in existantes:
+                continue
+            n += 1
+            s0 = x['sources'][0]
+            cx.execute('INSERT INTO questions_moa(consultation,cle,lot,source,page,probleme,formulation,priorite,statut,origine,ordre,created,updated) '
+                       "VALUES (?,?,?,?,?,?,?,?,'Proposée','ia',?,?,?)",
+                       (consultation, 'ia:' + hashlib.sha1(x['formulation'].encode()).hexdigest()[:12], x['lot'], s0['source'], s0.get('page'),
+                        x['probleme'], x['formulation'], x['priorite'], n, ts, ts))
+            ajoutees += 1
+    journaliser(consultation, 'ia_questions', {'modele': rep.get('modele'), 'extraits': len(extraits), 'qr': len(qr), 'caracteres_envoyes': len(texte),
+                                               'usage': rep.get('usage', {}), 'ecartees': ecartees, 'reformulees': reformulees, 'ajoutees': ajoutees})
+    return {**_questions(consultation), 'ecartees': ecartees, 'reformulees': reformulees, 'ajoutees_ia': ajoutees}
+
+
 def _champs_question(b, partiel=True):
     out = {}
     for k, n in (('lot', 30), ('source', 300), ('probleme', 2000), ('formulation', 4000), ('reponse', 8000), ('date_reponse', 10)):
