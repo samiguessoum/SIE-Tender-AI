@@ -232,7 +232,7 @@ function pfPiecesAttendues(an,id){
  const ico={ok:'✓',ko:'✕',warn:'!',info:'–'};
  return pfCarte('Pièces attendues',ko?`${ko} manquante(s)`+(warn?` · ${warn} à vérifier`:''):warn?`${warn} à vérifier`:'Toutes présentes','',
   `<div class="card-body"><div class="pf-attendues">${items.map(x=>`<div class="pf-att ${x.etat}" title="${pfAttr(x.detail)}" onclick="pfAllerGroupe('${x.type}')"><span>${ico[x.etat]}</span><b>${esc(x.libelle)}</b><small>${esc(x.detail)}</small></div>`).join('')}</div>`
-  +(retenus.length||nbLots<2?'':`<p class="pf-note">Cochez les lots visés dans « Fiche & GO / NO GO » pour vérifier l’acte d’engagement, la DPGF et le CCTP de chaque lot.</p>`)+`</div>`);
+  +(retenus.length||nbLots<2?'':`<p class="pf-note">Sélectionnez les lots visés dans « Sélection des lots » pour vérifier l’acte d’engagement, la DPGF et le CCTP de chaque lot.</p>`)+`</div>`);
 }
 function pfAllerGroupe(type){const d=document.querySelector(`details[data-type="${type}"]`);if(d){d.open=true;d.scrollIntoView({behavior:'smooth',block:'start'})}}
 const PF_TYPES_PIECES={QR:'Questions-réponses',RC:'Règlement de consultation',RC_ANNEXE:'Annexe au RC',CCAP:'CCAP',CRT:'Cadre de réponse technique',AE:'Acte d’engagement',CCTC:'CCTC (clauses techniques communes)',CCTP:'CCTP',DPGF:'DPGF / bordereau de prix',PLANNING:'Planning',PGC:'PGC (sécurité)',ATTESTATION_VISITE:'Attestation de visite',FORMULAIRE:'Formulaire de candidature',NOTICE:'Notices et notes techniques',DIAGNOSTIC:'Diagnostic / rapport',PLAN:'Plan / visuel',ARCHIVE:'Archive',AUTRE:'Autre pièce',IGNORE:'Fichier technique (ignoré)'};

@@ -174,7 +174,7 @@ function pfAnalyseV2(){
   const lots=(f.lots&&f.lots.valeur||[]);
   const retenus=new Set(((state.fiches[id]||{}).lots||[]).filter(l=>l.retenu).map(l=>String(l.numero)));
   corps=pfCarte('Informations de la consultation','Ouvrez la source (↗) pour vérifier dans la pièce, puis validez (✓) ou corrigez (✎). La fiche et le contrôle final reprennent ces valeurs.','',`<div class="card-body pf-ana-blocs">${blocs}</div>`)
-   +pfCarte(`Lots (${lots.length})`,lots.length?'Cochez les lots auxquels SIE répond dans la fiche GO / NO GO.':'',lots.length?`<button class="btn sm" onclick="go('fiche')">Fiche GO / NO GO →</button>`:'',lots.length?`<div class="table-wrap"><table class="pf-table">${lots.map(l=>`<tr><td class="nowrap"><b>${esc(l.numero)}</b> ${retenus.has(String(l.numero))?'<span class="badge green">Retenu</span>':''}</td><td>${l.sous_lots&&l.sous_lots.length?l.sous_lots.map(x=>esc(x.numero+' '+x.intitule)).join('<br>'):esc(l.intitule)}</td></tr>`).join('')}</table></div>`:pfVide('Aucun lot identifié : marché non alloti ou à vérifier dans le RC.'));
+   +pfCarte(`Lots (${lots.length})`,lots.length?'Les lots auxquels SIE répond se choisissent dans Sélection des lots.':'',lots.length?`<button class="btn sm" onclick="go('lots')">Sélection des lots →</button>`:'',lots.length?`<div class="table-wrap"><table class="pf-table">${lots.map(l=>`<tr><td class="nowrap"><b>${esc(l.numero)}</b> ${retenus.has(String(l.numero))?'<span class="badge green">Retenu</span>':''}</td><td>${l.sous_lots&&l.sous_lots.length?l.sous_lots.map(x=>esc(x.numero+' '+x.intitule)).join('<br>'):esc(l.intitule)}</td></tr>`).join('')}</table></div>`:pfVide('Aucun lot identifié : marché non alloti ou à vérifier dans le RC.'));
  }else if(pfAnaOnglet==='criteres'){
   const crit=(f.criteres&&f.criteres.valeur||[]);
   const pieces=(f.pieces_exigees&&f.pieces_exigees.valeur||[]);
@@ -248,7 +248,7 @@ function pfLotRetenu(id,an,al,qr){
  const code=l=>String(l.code||String(l.numero||'').replace(/^\D+/,'')).replace(/^0+(?=\d)/,'');
  const retenus=((state.fiches[id]||{}).lots||[]).filter(l=>l.retenu).map(code);
  if(!lots.length)return pfCarte('Lot retenu','','',pfVide('Aucun lot identifié dans le RC : le marché n’est peut-être pas alloti.'));
- if(!retenus.length)return pfCarte('Lot retenu','','',pfVide('Aucun lot coché. Indiquez dans la fiche les lots auxquels SIE répond pour voir ici leurs pièces, seuils et questions-réponses.',`<button class="btn primary" onclick="go('fiche')">Fiche & GO / NO GO →</button>`));
+ if(!retenus.length)return pfCarte('Lot retenu','','',pfVide('Aucun lot retenu. Choisissez dans Sélection des lots ceux auxquels SIE répond pour voir ici leurs pièces, seuils et questions-réponses.',`<button class="btn primary" onclick="go('lots')">Sélection des lots →</button>`));
  const inv=(an.inventaire||[]).filter(x=>!x.doublon_de&&!x.ancienne_version&&x.type!=='IGNORE');
  const ca=al.find(x=>/^Chiffre d.affaires minimum/.test(x.titre));
  const caSeuils=((an.alertes||[]).find(x=>x.seuils)||{}).seuils||{};
