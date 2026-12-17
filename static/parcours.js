@@ -266,6 +266,79 @@ function pfDceV3(){
  return i<0?html+extra:html.slice(0,i)+extra+html.slice(i);
 }
 
+
+// ---------------------------------------------------------------------------------------------- étape 3 : analyse et synthèse par lot (F3)
+// Analyse croisée : pour chaque lot retenu, points structurants, vigilances hiérarchisées (critique / important / informatif),
+// clauses RSE et d'insertion, interfaces avec les autres lots, sources, et ce qui reste à vérifier. Lecture par règles, sourcée.
+const PF_NIVEAUX=[['critique','Critique','red'],['important','Important','amber'],['informatif','Informatif','gray']];
+function pfNiveau(a){if(a.statut==='Bloquant'||a.priorite==='haute')return 'critique';if(a.priorite==='moyenne')return 'important';return 'informatif'}
+const pfCodeN=x=>String(x||'').replace(/^\D+/,'').replace(/^0+(?=\d)/,'');
+function pfValeur(c,k){if(!c||c.statut!=='extrait')return '';let v=c.valeur;if(k==='visite')v=(v==='oui'?'Obligatoire':'Non obligatoire')+((c.creneaux||[]).length?' — '+c.creneaux.join(' ; '):'');return Array.isArray(v)?'':String(v)}
+function pfPointsStructurants(an){
+ const f=an.fiche||{},lib=Object.fromEntries(SIE_CHAMPS);
+ const crit=(f.criteres&&f.criteres.valeur)||[],heures=(f.heures_insertion&&f.heures_insertion.valeur)||[];
+ const lignes=[['objet'],['date_limite'],['delai_execution'],['visite'],['variantes'],['forme_prix'],['memoire_pages']].map(([k])=>{const c=f[k]||{},v=pfValeur(c,k);
+   return `<tr><th>${esc(lib[k]||k)}</th><td>${v?esc(v):'<span class="badge amber">À vérifier</span>'}</td><td class="right">${v&&!c.saisie?sieSrc(c):''}</td></tr>`}).join('')
+  +(crit.length?`<tr><th>Critères de jugement</th><td>${crit.map(c=>`<span class="pf-pill">${esc(c.libelle)} : <b>${c.poids} ${esc(c.unite||'')}</b></span>`).join(' ')}</td><td class="right">${sieSrc(f.criteres)}</td></tr>`:'')
+  +(heures.length?`<tr><th>Heures d’insertion</th><td>${heures.map(h=>`<span class="pf-pill">${esc(h.element)} : <b>${h.heures} h</b></span>`).join(' ')}</td><td class="right">${sieSrc(heures[0])}</td></tr>`:'');
+ const ctr=(an.contraintes||[]).filter(x=>!x.lot),themes=[...new Set(ctr.map(x=>x.theme))];
+ return pfCarte('Points structurants de l’affaire','Ce qui conditionne la réponse : calendrier, conditions de l’offre, critères et contraintes du chantier. Chaque ligne renvoie à sa pièce.','',
+  `<div class="table-wrap"><table class="pf-kv">${lignes}</table></div>`+(themes.length?`<div class="card-body"><h4 class="pf-h4">Contraintes d’exécution</h4>${themes.map(t=>`<div class="pf-ctr"><span class="badge blue">${esc(t)}</span>${ctr.filter(x=>x.theme===t).map(x=>`<div class="pf-regle">« ${esc(x.texte)} » ${sieSrc(x)}</div>`).join('')}</div>`).join('')}</div>`:''));
+}
+function pfCarteRse(an){
+ const r=an.rse||[];
+ if(!r.length)return pfCarte('Clauses RSE et d’insertion','','',`<div class="card-body"><p class="small"><span class="badge green">Aucune repérée</span> Aucune clause d’insertion sociale, environnementale ou RSE trouvée dans le RC, le CCAP, le cadre de réponse et les CCTP. À confirmer à la lecture.</p></div>`);
+ const themes=[...new Set(r.map(x=>x.theme))];
+ return pfCarte('⚠ Clauses RSE et d’insertion','Engagements à prendre et à justifier dans l’offre (heures d’insertion, gestion des déchets, démarche environnementale). Ils sont repris au mémoire technique.','',
+  `<div class="card-body pf-rse">${themes.map(t=>`<h4 class="pf-h4">${esc(t)} <span class="badge red">${r.filter(x=>x.theme===t).length}</span></h4>${r.filter(x=>x.theme===t).map(x=>`<div class="pf-regle">${x.critere?`<b>${esc(x.texte)}</b>`:'« '+esc(x.texte)+' »'} ${sieSrc(x)}</div>`).join('')}`).join('')}</div>`,'pf-alerte-carte');
+}
+function pfSyntheseLot(id,an,lot,retenusCodes){
+ const lc=lot?pfCodeN(lot.code||lot.numero):'';
+ const al=((sieAnalyses[id]||{}).alertes||[]).filter(a=>!['Sans objet'].includes(a.statut)&&(!lc||!(a.lots||[]).length||(a.lots||[]).map(pfCodeN).includes(lc)));
+ const groupes=PF_NIVEAUX.map(([k,l,c])=>({k,l,c,items:al.filter(a=>pfNiveau(a)===k)}));
+ const vig=groupes.map(g=>`<div class="pf-niv ${g.k}"><div class="pf-niv-t"><span class="badge ${g.c}">${g.l}</span> <b>${g.items.length}</b></div>${g.items.length?g.items.map(a=>`<div class="pf-niv-i ${a.statut==='Traité'?'ok':''}"><div><b>${esc(a.titre)}</b> <span class="pf-sub">${esc(a.categorie||'')}</span></div>${a.detail?`<div class="pf-sub">${esc(a.detail)}</div>`:''}<div class="pf-alerte-a">${sieSrc(a)}<select class="field sm" onchange="pfStatutAlerte(${a.id},this.value)">${SIE_STATUTS.map(t=>`<option${t===a.statut?' selected':''}>${t}</option>`).join('')}</select></div></div>`).join(''):'<div class="pf-sub">Aucun point.</div>'}</div>`).join('');
+ const inter=(an.interfaces||[]).filter(x=>lc&&x.lot===lc);
+ const pieces=(an.inventaire||[]).filter(x=>lc&&String(x.lot||'')===lc&&x.lu&&!x.ancienne_version&&!x.doublon_de);
+ const interfaces=!lc?'':inter.length?`<div class="table-wrap"><table class="pf-table"><thead><tr><th style="width:190px">Lot en interface</th><th style="width:90px">Mentions</th><th>Ce que dit le DCE</th></tr></thead><tbody>${inter.map(x=>`<tr><td><b>Lot ${esc(x.autre)}</b>${retenusCodes.includes(x.autre)?' <span class="badge green">Aussi retenu</span>':''}<div class="pf-sub">${esc(x.intitule_autre)}</div></td><td class="center">${x.mentions}</td><td>${x.extraits.map(e=>`<div class="pf-regle">« ${esc(e.texte)} » ${sieSrc(e)}</div>`).join('')}</td></tr>`).join('')}</tbody></table></div>`
+  :`<div class="card-body"><p class="small"><span class="badge amber">À vérifier</span> ${pieces.length?'Aucun autre lot cité dans les pièces propres au lot ('+pieces.length+' lue(s)) : vérifier les interfaces à la lecture du CCTP.':'Aucune pièce propre au lot lue (CCTP, notice) : les interfaces n’ont pas pu être repérées.'}</p></div>`;
+ const ctr=(an.contraintes||[]).filter(x=>lc&&String(x.lot||'')===lc);
+ const f=an.fiche||{},cles=['objet','date_limite','date_limite_questions','delai_execution','visite','variantes','forme_prix','memoire_pages','criteres'];
+ const lib=Object.fromEntries(SIE_CHAMPS),manq=cles.filter(k=>(f[k]||{}).statut!=='extrait');
+ const aVerif=al.filter(a=>a.statut==='À vérifier').length;
+ const titre=lot?`${esc(lot.numero)} — ${esc(lot.intitule||'')}`:'Marché non alloti';
+ return `<section class="card pf-card pf-lotsyn"><div class="card-head"><div><h3>${titre}</h3><small>${al.length} point(s) de vigilance · ${inter.length} interface(s) repérée(s)${pieces.length?' · '+pieces.length+' pièce(s) propre(s) au lot':''}</small></div></div>
+  <div class="card-body"><h4 class="pf-h4">Vigilances hiérarchisées</h4><div class="pf-nivs">${vig}</div></div>
+  ${lc?`<div class="card-body" style="border-top:1px solid var(--line)"><h4 class="pf-h4">Interfaces avec les autres lots</h4></div>${interfaces}`:''}
+  ${ctr.length?`<div class="card-body" style="border-top:1px solid var(--line)"><h4 class="pf-h4">Contraintes propres au lot</h4>${ctr.map(x=>`<div class="pf-regle"><span class="badge blue">${esc(x.theme)}</span> « ${esc(x.texte)} » ${sieSrc(x)}</div>`).join('')}</div>`:''}
+  <div class="card-body pf-averif" style="border-top:1px solid var(--line)"><h4 class="pf-h4">À vérifier</h4><ul>${[
+   aVerif?`<li>${aVerif} vigilance(s) encore au statut « À vérifier » : ouvrir la source et classer chacune.</li>`:'',
+   manq.length?`<li>Non trouvé dans le DCE : ${manq.map(k=>`<button class="pf-lienbtn" onclick="pfAnaEdit='${k}';pfAnaOnglet='synthese';render()">${esc(lib[k]||k)}</button>`).join(' · ')}</li>`:'',
+   pieces.some(x=>x.lot_deduit)?'<li>Certaines pièces sont rattachées au lot par déduction (dossier ou corps d’état) : vérifier dans Pièces du DCE.</li>':'',
+   '<li>L’analyse est faite par règles : elle repère et cite, elle ne remplace pas la lecture du RC, du CCAP et du CCTP du lot.</li>'].join('')}</ul></div></section>`;
+}
+function pfSyntheseParLot(id,an){
+ const fi=state.fiches[id]||{},lots=(an.fiche.lots&&an.fiche.lots.valeur)||[];
+ const ret=(fi.lots||[]).filter(l=>l.retenu).map(l=>pfCodeN(l.code||l.numero));
+ const cibles=fi.nonAlloti||!lots.length?[null]:lots.filter(l=>ret.includes(pfCodeN(l.code||l.numero)));
+ if(!cibles.length)return pfCarte('Synthèse par lot','','',pfVide('Aucun lot retenu : choisissez les lots auxquels SIE répond pour obtenir leur analyse croisée.',`<button class="btn primary" onclick="go('lots')">Sélection des lots →</button>`));
+ return pfPointsStructurants(an)+pfCarteRse(an)+cibles.map(l=>pfSyntheseLot(id,an,l,ret)).join('');
+}
+// Branchement sur la page d'analyse existante : nouvel onglet en tête, ouvert par défaut ; niveaux affichés dans l'onglet Alertes
+pfAnaOnglet='parlot';
+const pfAnalyseV2Base=PF_VUES.analyse;
+function pfAnalyseV3(){
+ const id=sieCurrentId(),a=sieAnalyses[id],par=pfAnaOnglet==='parlot';
+ let html;
+ if(par){const orig=pfLotRetenu;pfLotRetenu=()=>'<!--PF-CORPS-->';pfAnaOnglet='lot';try{html=pfAnalyseV2Base()}finally{pfLotRetenu=orig;pfAnaOnglet='parlot'}}
+ else html=pfAnalyseV2Base();
+ html=html.replace(/<button class="btn primary" onclick="siePrefillFiche\(\)">[^<]*<\/button>/,'').replace('<h1>Analyse du DCE</h1>','<h1>Analyse et synthèse</h1>')
+  .replace('<div class="pf-tabs">',`<div class="pf-tabs"><button class="${par?'on':''}" onclick="pfAnaOnglet='parlot';render()">Synthèse par lot</button>`)
+  .replace(/>(haute|moyenne|normale)<\/span>/g,(m,p)=>'>'+({haute:'Critique',moyenne:'Important',normale:'Informatif'})[p]+'</span>');
+ if(par){html=html.replace(`<button class="on" onclick="pfAnaOnglet='lot';render()">`,`<button class="" onclick="pfAnaOnglet='lot';render()">`);
+  html=html.replace('<!--PF-CORPS-->',a&&a.analyse?pfSyntheseParLot(id,a.analyse):'')}
+ return html;
+}
+
 // ---------------------------------------------------------------------------------------------- paramètres essentiels
 const pfParametresV3Base=PF_VUES.parametres;
 function pfParametresV3(){
@@ -274,7 +347,7 @@ function pfParametresV3(){
 }
 
 // ---------------------------------------------------------------------------------------------- branchement
-Object.assign(PF_VUES,{dce:pfDceV3,dashboard:pfDashboardV3,lots:pfLots,questions:pfQuestionsV3,rag:pfRagV3,equipe:pfEquipeV3,parametres:pfParametresV3});
+Object.assign(PF_VUES,{dce:pfDceV3,analyse:pfAnalyseV3,dashboard:pfDashboardV3,lots:pfLots,questions:pfQuestionsV3,rag:pfRagV3,equipe:pfEquipeV3,parametres:pfParametresV3});
 const pfRenderV2=render;
 render=function(){if(PF_RETIRES.has(state.view))state.view='dashboard';return pfRenderV2()};
 render();

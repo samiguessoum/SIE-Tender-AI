@@ -1203,6 +1203,21 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
         for v in vigilances:
             v['concerne_lot_retenu'] = bool(cibles & set(v['lots']))
 
+    # --- RSE, insertion sociale et environnement : alerte dédiée (exigence du cahier des charges SIE)
+    rse = clauses_rse(corpus, fiche)
+    themes = sorted({x['theme'] for x in rse})
+    if rse:
+        ins = [x for x in rse if x['theme'] == 'Insertion sociale']
+        crit = [x for x in rse if x.get('critere')]
+        h = ', '.join(f"{x['element']} : {x['heures']} h" for x in fiche['heures_insertion']['valeur'])
+        alertes.append({'categorie': 'RSE / insertion', 'priorite': 'haute' if ins or crit else 'moyenne',
+                        'titre': 'Clauses RSE et d\'insertion à traiter : ' + ', '.join(themes).lower(),
+                        'detail': ' ; '.join(filter(None, [
+                            f"heures d'insertion exigées ({h})" if h else ("clause d'insertion sociale" if ins else ''),
+                            ('critère noté : ' + ', '.join(f"{x['critere']} ({x['poids']})" for x in crit)) if crit else '',
+                            f"{len(rse)} passage(s) repéré(s) : prévoir les engagements et justificatifs dans le mémoire"])),
+                        'source': (ins or crit or rse)[0]['source'], 'page': (ins or crit or rse)[0]['page']})
+
     # Une même alerte peut naître de deux copies identiques d'une pièce : on n'en garde qu'une.
     uniques, deja = [], set()
     for a in alertes:
@@ -1224,6 +1239,9 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
         'alertes': alertes,
         'clauses': clauses_contrat(corpus, lots_retenus),
         'regles_memoire': regles_memoire(corpus),
+        'rse': rse,
+        'contraintes': contraintes_chantier(corpus),
+        'interfaces': interfaces_lots(corpus, fiche['lots']['valeur']),
         'inventaire': inventaire,
         'synthese': {'documents': len(inventaire), 'documents_lus': sum(1 for e in inventaire if e.get('lu')),
                      'par_type': par_type, 'champs_extraits': trouves, 'champs_a_verifier': manquants,
@@ -1405,3 +1423,116 @@ def appliquer_champs(resultat: dict, champs: dict) -> dict:
     syn['champs_a_verifier'] = [k for k, v in fiche.items() if isinstance(v, dict) and v.get('statut') == 'a_verifier']
     syn['champs_verifies'] = [k for k, v in fiche.items() if isinstance(v, dict) and v.get('verifie')]
     return resultat
+
+
+# --- Analyse croisée (cahier des charges V3) -----------------------------------------------------------------------------
+_RSE = [
+    ('Insertion sociale', r"clause (?:d'insertion|sociale)|heures? d'insertion|insertion (?:professionnelle|par l'activit[ée])|"
+                          r"publics? (?:[ée]loign[ée]s|en difficult)|facilitateur|structures? d'insertion"),
+    ('Environnement', r"clause environnementale|crit[èe]re environnemental|performance environnementale|bilan carbone|"
+                      r"empreinte carbone|r[ée]emploi|[ée]conomie circulaire|(?:gestion|tri|valorisation) des d[ée]chets|\bSOGED\b|"
+                      r"chantier (?:vert|propre|[àa] faibles? nuisances)|charte (?:chantier|environnement)"),
+    ('RSE', r"\bRSE\b|responsabilit[ée] soci[ée]tale|d[ée]veloppement durable|achats? responsables?"),
+]
+
+
+def clauses_rse(corpus, fiche) -> list:
+    """Passages RSE, insertion et environnement (RC, CCAP, cadre de réponse, AE, CCTP) et critères notés sur ces thèmes."""
+    out, vues = [], set()
+    for d in corpus.de_type('RC', 'CCAP', 'CRT', 'AE', 'CCTC', 'CCTP'):
+        for i, page in enumerate(d['pages'], 1):
+            for theme, motif in _RSE:
+                for m in re.finditer(motif, page, re.I):
+                    ph = _phrase(page, m.start(), m.end(), 300)
+                    cle = re.sub(r'\W+', '', ph.lower())[:100]
+                    if len(ph) < 30 or cle in vues or _ligne_de_tableau(ph) or sum(1 for x in out if x['theme'] == theme) >= 6:
+                        continue
+                    vues.add(cle)
+                    out.append({'theme': theme, 'texte': ph, 'source': d['relpath'], 'page': i, 'lot': d['lot']})
+    crit = (fiche.get('criteres') or {}).get('valeur') or []
+    for c in crit:
+        for x in [c] + list(c.get('sous_criteres') or []):
+            if re.search(r"environnement|durable|carbone|d[ée]chet|social|insertion|RSE", x.get('libelle', ''), re.I):
+                src = fiche['criteres']
+                out.append({'theme': 'Insertion sociale' if re.search(r'social|insertion', x['libelle'], re.I) else 'Environnement',
+                            'texte': f"Critère de jugement : {x['libelle']} ({x.get('poids')} {x.get('unite') or c.get('unite') or ''})".strip(),
+                            'critere': x['libelle'], 'poids': f"{x.get('poids')} {x.get('unite') or c.get('unite') or ''}".strip(),
+                            'source': src.get('source'), 'page': src.get('page'), 'lot': None})
+    return out
+
+
+_CONTRAINTES = [
+    ('Site occupé', r"site (?:occup[ée]|en (?:fonctionnement|activit[ée]|exploitation))|en milieu occup[ée]|maintien (?:en service|de l'activit[ée])|locaux occup[ée]s"),
+    ('Phasage', r"\bphasage\b|\bphases? de travaux|par phases?\b|par tranches?|tranche (?:ferme|optionnelle)|travaux r[ée]alis[ée]s en \d+ phases"),
+    ('Horaires et accès', r"travaux de nuit|(?:le |les )?week-?ends?|hors heures? (?:d'ouverture|ouvr[ée]es)|vacances scolaires|"
+                          r"horaires? (?:de travail|d'intervention|impos[ée]s)|badge|contr[ôo]le d'acc[èe]s au site|plan de pr[ée]vention"),
+    ('Risques particuliers', r"\bamiante\b|\bplomb\b|travaux en hauteur|espace confin[ée]|habilitations? [ée]lectriques?|ATEX|consignation"),
+    ('Coactivité et planning', r"coactivit[ée]|planning (?:contractuel|impos[ée]|d'ex[ée]cution)|\bOPC\b|jalons?|r[ée]ception (?:partielle|par phase)"),
+    ('Délais', r"d[ée]lai (?:global )?d'ex[ée]cution|p[ée]riode de pr[ée]paration|d[ée]lai de (?:mobilisation|pr[ée]paration)"),
+]
+
+
+def contraintes_chantier(corpus) -> list:
+    """Points structurants de l'affaire : site occupé, phasage, horaires, risques, coactivité, délais. Une phrase sourcée par point."""
+    out, vues = [], set()
+    for d in corpus.de_type('RC', 'CCAP', 'CCTC', 'CCTP', 'PGC', 'CRT', 'PLANNING'):
+        for i, page in enumerate(d['pages'], 1):
+            for theme, motif in _CONTRAINTES:
+                if sum(1 for x in out if x['theme'] == theme) >= 4:
+                    continue
+                for m in re.finditer(motif, page, re.I):
+                    ph = _phrase(page, m.start(), m.end(), 300)
+                    cle = re.sub(r'\W+', '', ph.lower())[:100]
+                    if len(ph) < 30 or cle in vues or _ligne_de_tableau(ph):
+                        continue
+                    vues.add(cle)
+                    out.append({'theme': theme, 'texte': ph, 'source': d['relpath'], 'page': i, 'lot': d['lot']})
+                    break
+    return out
+
+
+def _ligne_de_tableau(ph: str) -> bool:
+    """Phrase issue d'un tableau de notation (critères, pondérations) : déjà reprise par les critères de jugement."""
+    return bool(re.search(r"sous-crit[èe]re|crit[èe]re\s*(?:n[°o]\s*)?\d", ph, re.I)) or ph.count('|') >= 2 or len(re.findall(r'\d\s*%', ph)) >= 2
+
+
+_GENERIQUES = {'travaux', 'lot', 'lots', 'macro', 'courants', 'forts', 'faibles', 'generale', 'general', 'divers', 'equipements',
+               'installations', 'installation', 'reseaux', 'ouvrages', 'technique', 'techniques', 'batiment', 'tous', 'corps', 'etat'}
+
+
+def interfaces_lots(corpus, lots_fiche: list) -> list:
+    """Matrice des interfaces : dans les pièces propres à un lot (CCTP, notices), mentions des autres lots,
+    par numéro (« lot 03 ») ou par intitulé (« lot plâtrerie »). Chaque mention garde sa phrase et sa page."""
+    simples = [l for l in lots_fiche if not l.get('sous_lots')] + [x for l in lots_fiche for x in (l.get('sous_lots') or [])]
+    code = lambda n: re.sub(r'^\D+', '', str(n)).lstrip('0') or '0'
+    cibles = []
+    for l in simples:
+        c = code(l.get('code') or l.get('numero'))
+        mots = [w for w in re.findall(r'[a-z]{5,}', sans_accents(str(l.get('intitule') or '')).lower()) if w not in _GENERIQUES][:2]
+        motif = r"\blots?\s*(?:n[°o]\s*)?0*" + re.escape(c) + r"(?!\d|\.\d)"
+        if mots:
+            motif += r"|\blots?\s+(?:de\s+|du\s+|des\s+)?(?:" + '|'.join(mots) + r")"
+        cibles.append((c, l.get('intitule') or '', re.compile(motif, re.I)))
+    paires = {}
+    for d in corpus.de_type('CCTP', 'NOTICE', 'DPGF', 'PLANNING'):
+        if not d['lot']:
+            continue
+        propre = code(d['lot'])
+        for i, page in enumerate(d['pages'], 1):
+            p = sans_accents(page)
+            for c, intitule, rx in cibles:
+                if c == propre:
+                    continue
+                for m in rx.finditer(p):
+                    ph = _phrase(page, m.start(), m.end(), 260)
+                    e = paires.setdefault((propre, c), {'lot': propre, 'autre': c, 'intitule_autre': intitule, 'mentions': 0, 'extraits': [], '_vues': set()})
+                    if ph in e['_vues']:        # « lot plâtrerie (lot 3) » : une seule mention par phrase
+                        continue
+                    e['_vues'].add(ph)
+                    e['mentions'] += 1
+                    if len(e['extraits']) < 3:
+                        e['extraits'].append({'texte': ph, 'source': d['relpath'], 'page': i})
+    for e in paires.values():
+        e.pop('_vues', None)
+    return sorted(paires.values(), key=lambda e: (e['lot'], -e['mentions']))
+

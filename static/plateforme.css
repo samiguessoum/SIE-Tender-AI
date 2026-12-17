@@ -334,3 +334,12 @@ tr.pf-incomplet .pf-des div{color:#3d4a60}
 .pf-version{padding:10px 12px;border:1px solid var(--line);border-radius:10px}
 .pf-chg{margin:6px 0 0 18px;padding:0}.pf-chg li{margin:2px 0}.pf-chg s{color:var(--muted)}.pf-chg span{color:#0b6b3a;font-weight:600}
 @media (max-width:800px){.pf-lu-grid{grid-template-columns:1fr}}
+/* V3 : synthèse par lot */
+.pf-nivs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.pf-niv{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#fff}
+.pf-niv.critique{border-top:3px solid #d64545}.pf-niv.important{border-top:3px solid #e0a030}.pf-niv.informatif{border-top:3px solid #9aa7b5}
+.pf-niv-t{margin-bottom:6px}.pf-niv-i{padding:8px 0;border-top:1px solid var(--line)}.pf-niv-i.ok{opacity:.55}
+.pf-ctr{margin:8px 0}.pf-alerte-carte{border:1px solid #f0c36d}.pf-rse .pf-h4:first-child{margin-top:0}
+.pf-averif ul{margin:0;padding-left:18px}.pf-averif li{margin:4px 0}
+@media (max-width:1000px){.pf-nivs{grid-template-columns:1fr}}
+.pf-niv .pf-alerte-a select{min-width:120px}

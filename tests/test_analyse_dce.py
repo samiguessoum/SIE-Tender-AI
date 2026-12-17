@@ -480,3 +480,21 @@ def test_additif_la_version_recente_l_emporte(tmp_path):
     assert inv['DCE/01_RC_Reglement_de_consultation.txt'].get('ancienne_version')
     assert r['fiche']['date_limite']['valeur'].startswith('29/01/2027')
     assert r['fiche']['date_limite']['source'].endswith('_V2.txt')
+
+
+def test_analyse_croisee_interfaces_rse_contraintes(tmp_path):
+    d = tmp_path / 'DCE'
+    d.mkdir()
+    (d / 'RC.txt').write_text(
+        "REGLEMENT DE LA CONSULTATION\nLot 1 : Gros œuvre\nLot 3 : Plâtrerie, faux plafonds\nLot 5 : Électricité\n"
+        "Le titulaire réalisera 350 heures d'insertion au titre de la clause d'insertion sociale. "
+        "Les travaux se déroulent en site occupé.\n", encoding='utf-8')
+    (d / 'CCTP lot 5 Electricite.txt').write_text(
+        "Les trappes en faux plafond sont réalisées par le lot plâtrerie (lot 3). "
+        "Les réservations sont à la charge du lot 1. Les travaux de nuit sont interdits.\n", encoding='utf-8')
+    r = A.analyser(_documents_depuis_dossier(d), cache_dir=tmp_path / 'c')
+    inter = {(x['lot'], x['autre']): x for x in r['interfaces']}
+    assert ('5', '3') in inter and inter[('5', '3')]['mentions'] == 1 and ('5', '1') in inter
+    assert any(x['theme'] == 'Insertion sociale' for x in r['rse'])
+    assert any(a['categorie'] == 'RSE / insertion' and a['priorite'] == 'haute' for a in r['alertes'])
+    assert {'Site occupé', 'Horaires et accès'} <= {x['theme'] for x in r['contraintes']}
