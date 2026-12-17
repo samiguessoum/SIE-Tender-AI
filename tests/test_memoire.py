@@ -45,3 +45,24 @@ def test_cadre_de_reponse_rempli_sans_rien_ecraser():
     assert r.tables[0].cell(0, 1).text == 'SIE' and r.tables[0].cell(1, 1).text == 'déjà saisi'
     assert r.tables[1].cell(1, 0).text == 'Études\n• relevés' and r.tables[1].cell(2, 0).text == 'Autres remarques'
     assert 'Tri sélectif.' in [p.text for p in r.paragraphs] and rap == {'remplis': ['1.1', '2.1'], 'identite': ['raison_sociale']}
+
+
+def test_v3_couverture_du_memoire():
+    import memoire as M
+    criteres = [{'code': '1', 'libelle': 'Prix', 'poids': 40, 'unite': '%', 'sous_criteres': []},
+                {'code': '2', 'libelle': 'Valeur technique', 'poids': 60, 'unite': '%', 'sous_criteres': [
+                    {'code': '2.1', 'libelle': 'Méthodologie en site occupé', 'poids': 30},
+                    {'code': '2.2', 'libelle': 'Moyens humains', 'poids': 30}]}]
+    sections = [{'id': 1, 'critere': '2.1', 'contenu': 'Travaux en site occupé : interventions bruyantes hors horaires scolaires. ' * 20},
+                {'id': 2, 'critere': '2.2', 'contenu': ''}]
+    vig = [{'titre': 'Site occupé : interventions bruyantes interdites en période scolaire', 'source': 'DCE/CCAP.pdf', 'page': 3}]
+    rse = [{'theme': 'Insertion sociale', 'texte': "clause d'insertion"}]
+    eq = [{'fonction': 'Conducteur de travaux', 'nom': 'Claire DUBOIS'}]
+    L = M.couverture(sections, criteres, vig, rse, eq, False, 12.4, 10)
+    par = {(x['type'], x['libelle'].split(' ')[0]): x['statut'] for x in L}
+    assert par[('Critère noté', '2.1')] == 'ok' and par[('Critère noté', '2.2')] == 'manque'
+    assert ('Critère noté', '1') not in par                                   # le prix n'est pas traité dans le mémoire
+    assert par[('Vigilance du DCE', 'Site')] == 'ok'
+    assert par[('Clause RSE', 'Insertion')] == 'manque'
+    assert par[('Équipe projet', '1')] == 'partiel' and par[('Planning', 'Planning')] == 'partiel'
+    assert par[('Forme', 'Volume')] == 'manque'

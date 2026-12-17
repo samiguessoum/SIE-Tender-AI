@@ -532,8 +532,63 @@ pfParametresV3=function(){
  const i=h.indexOf('</div>',h.indexOf('<div class="pf-tabs">'))+6;return h.slice(0,i)+pfColCarte(false);
 };
 
+
+// ---------------------------------------------------------------------------------------------- étape 8 : mémoire technique (F8)
+// Contrôle de couverture (critères notés, vigilances, RSE, équipe, planning, volume), relecture par l'IA critère par critère,
+// rédaction des sections vides en une fois (propositions sourcées à relire), insertion de l'équipe projet confirmée.
+const pfCouv={donnees:{},occ:''};
+function pfCouvCharger(id,lot,force){const k=id+'|'+lot;if(pfCouv.donnees[k]&&!force)return;pfCouv.donnees[k]=pfCouv.donnees[k]||{chargement:true};
+ sieJson('/api/memoire/'+encodeURIComponent(id)+'/couverture?lot='+encodeURIComponent(lot)).then(r=>{pfCouv.donnees[k]=r;if(state.view==='memoire')render()}).catch(e=>{pfCouv.donnees[k]={erreur:e.message}})}
+async function pfCouvRelire(lot){const id=sieCurrentId();pfCouv.occ='relecture';render();
+ try{pfCouv.donnees[id+'|'+lot]=await sieJson('/api/memoire/'+encodeURIComponent(id)+'/relecture?lot='+encodeURIComponent(lot),{method:'POST'});toast('Relecture terminée : voir les manques par critère.')}catch(e){alert(e.message)}pfCouv.occ='';render()}
+function pfCouvOuvrir(sid){pfMem.ouvertes[sid]=true;render();setTimeout(()=>document.querySelector(`[data-k="mem${sid}"]`)?.scrollIntoView({block:'center'}),60)}
+async function pfMemToutRediger(lot){
+ const id=sieCurrentId(),d=pfMem.donnees[pfMemCle(id,lot)],vides=(d.sections||[]).filter(s=>!String(s.contenu||'').trim());
+ if(!vides.length){toast('Toutes les sections ont déjà un texte.');return}
+ if(!confirm(`Demander à l’IA un premier jet pour ${vides.length} section(s) vide(s) ? Chaque texte est inséré dans sa section, marqué « Rédigé » et reste à relire.`))return;
+ let n=0;pfCouv.occ='rediger';
+ for(const s of vides){pfCouv.etape=`Section ${++n}/${vides.length} : ${s.titre}`;render();
+  try{const r=await sieJson('/api/ia/'+encodeURIComponent(id)+'/rediger',pfMemJson('POST',{critere:s.critere||('S'+s.id),libelle:s.titre,consignes:s.aide||'',lot:lot||null,longueur:500}));
+   const texte=String(r.texte||'').replace(/\s*\[S\d+(?:,\s*S\d+)*\]/g,'').trim();
+   if(texte)pfMem.donnees[pfMemCle(id,lot)]=await sieJson('/api/memoire/'+encodeURIComponent(id)+'/sections/'+s.id,pfMemJson('PATCH',{contenu:texte,statut:'redige'}));
+  }catch(e){if(!confirm(`Section « ${s.titre} » : ${e.message}\nContinuer avec les suivantes ?`))break}}
+ pfCouv.occ='';pfCouv.etape='';pfCouvCharger(id,lot,true);render();toast('Premiers jets insérés : relisez chaque section avant de la valider.');
+}
+async function pfMemEquipe(lot){
+ const id=sieCurrentId(),d=pfMem.donnees[pfMemCle(id,lot)],s=(d.sections||[]).find(x=>x.cle==='humains');
+ if(!s){alert('Aucune section « Moyens humains » dans le plan.');return}
+ try{const r=await sieJson('/api/equipe/'+encodeURIComponent(id)+'/texte-memoire?lot='+encodeURIComponent(lot));pfMemInserer(lot,s.id,r.texte);toast('Équipe projet insérée dans « '+s.titre+' ».')}
+ catch(e){alert(e.message)}
+}
+function pfCouvCarte(id,lot){
+ pfCouvCharger(id,lot);const d=pfCouv.donnees[id+'|'+lot];if(!d||d.chargement||d.erreur)return '';
+ const B={ok:['green','Couvert'],partiel:['amber','Partiel'],manque:['red','Manque']},types=[...new Set(d.lignes.map(x=>x.type))];
+ const R=d.relecture,rc=R?Object.fromEntries(R.criteres.map(x=>[x.code,x])):{};
+ const ia=(sieIA.statut||{}).configure;
+ const ligne=x=>{const code=x.type==='Critère noté'?x.libelle.split(' ')[0]:null,r=code&&rc[code];
+  return `<div class="pf-couv-l"><span class="badge ${B[x.statut][0]}">${B[x.statut][1]}</span><div><b>${esc(x.libelle)}</b> <span class="pf-sub">${esc(x.detail||'')}</span> ${x.source?sieSrc(x):''}${x.section?` <button class="pf-lienbtn" onclick="pfCouvOuvrir(${x.section})">Ouvrir la section</button>`:''}
+   ${r?`<div class="pf-couv-ia"><span class="badge ${({complete:'green',partielle:'amber',absente:'red'})[r.couverture]}">IA : ${esc(r.couverture)}</span> ${r.manques.map(m=>`<div>– ${esc(m)}</div>`).join('')}</div>`:''}</div></div>`};
+ return pfCarte(`Contrôle de couverture — ${d.ok}/${d.total}`,'Chaque critère noté, chaque vigilance du DCE, les clauses RSE, l’équipe et le planning doivent se retrouver dans le mémoire. Contrôle par règles ; la relecture IA juge le fond, critère par critère.',
+  `${ia?`<button class="btn sm" ${pfCouv.occ?'disabled':''} onclick="pfCouvRelire(${pfJs(lot)})">${pfCouv.occ==='relecture'?'<span class="pf-spin"></span> Relecture…':'✦ Relecture IA'}</button>`:''}<button class="btn sm ghost" onclick="pfCouvCharger('${id}',${pfJs(lot)},true)">↻</button>`,
+  `<div class="card-body">${types.map(t=>`<h4 class="pf-h4">${esc(t)}</h4>${d.lignes.filter(x=>x.type===t).map(ligne).join('')}`).join('')}
+   ${R&&R.general.length?`<h4 class="pf-h4">Remarques de la relecture (${esc(R.modele||'IA')}, ${esc(new Date(R.date).toLocaleDateString('fr-FR'))})</h4>${R.general.map(g=>`<div class="pf-regle">${esc(g)}</div>`).join('')}`:''}</div>`);
+}
+const pfMemoireV3Base=PF_VUES.memoire;
+function pfMemoireV3(){
+ let h=pfMemoireV3Base();const id=sieCurrentId(),lot=(pfChif.lot||{})[id];
+ if(pfMem.onglet!=='redaction'||lot===undefined)return h;
+ const d=pfMem.donnees[pfMemCle(id,lot)];if(!d||!(d.sections||[]).length)return h;
+ const ia=(sieIA.statut||{}).configure,hum=(d.sections||[]).some(x=>x.cle==='humains');
+ const outils=(pfCouv.occ==='rediger'?`<span class="pf-sub"><span class="pf-spin"></span> ${esc(pfCouv.etape||'')}</span>`:'')
+  +(hum?`<button class="btn sm" onclick="pfMemEquipe(${pfJs(lot)})" title="Ajoute l’organisation de l’équipe confirmée à la section Moyens humains">＋ Équipe projet</button>`:'')
+  +(ia?`<button class="btn sm" ${pfCouv.occ?'disabled':''} onclick="pfMemToutRediger(${pfJs(lot)})">✦ Rédiger les sections vides</button>`:'');
+ h=h.replace('↓ Exporter en Word</a>','↓ Exporter en Word</a>'+outils);
+ const k=h.indexOf('<h3>Mémoire — ');if(k<0)return h;const i=h.lastIndexOf('<section',k);
+ return h.slice(0,i)+pfCouvCarte(id,lot)+h.slice(i);
+}
+
 // ---------------------------------------------------------------------------------------------- branchement
-Object.assign(PF_VUES,{dce:pfDceV3,analyse:pfAnalyseV3,dashboard:pfDashboardV3,lots:pfLots,questions:pfQuestionsV3,rag:pfRagV3,equipe:pfEquipeV3,parametres:pfParametresV3});
+Object.assign(PF_VUES,{dce:pfDceV3,analyse:pfAnalyseV3,dashboard:pfDashboardV3,lots:pfLots,questions:pfQuestionsV3,rag:pfRagV3,equipe:pfEquipeV3,memoire:pfMemoireV3,parametres:pfParametresV3});
 if(typeof sieIA!=='undefined'&&!sieIA.statut)sieJson('/api/ia/statut').then(r=>{sieIA.statut=r}).catch(()=>{});
 const pfRenderV2=render;
 render=function(){if(PF_RETIRES.has(state.view))state.view='dashboard';return pfRenderV2()};

@@ -117,7 +117,7 @@ def _ajouter_texte(doc, contenu: str):
             para(s)
 
 
-def export_docx(meta: dict, sections: list[dict], taches: list[dict] | None = None, date_debut: str = '') -> bytes:
+def export_docx(meta: dict, sections: list[dict], taches: list[dict] | None = None, date_debut: str = '', equipe: list[dict] | None = None) -> bytes:
     from docx import Document
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Pt, RGBColor
@@ -155,9 +155,10 @@ def export_docx(meta: dict, sections: list[dict], taches: list[dict] | None = No
             _ajouter_texte(doc, s['contenu'])
         if s.get('cle') == 'planning' and taches:
             doc.add_paragraph('Planning prévisionnel (détail joint en annexe) :')
-            t = doc.add_table(rows=1, cols=3)
+            avec_resp = any(x.get('responsable_nom') for x in taches)
+            t = doc.add_table(rows=1, cols=4 if avec_resp else 3)
             t.style = 'Light Grid Accent 1'
-            for c, v in zip(t.rows[0].cells, ('Tâche', 'Début', 'Durée')):
+            for c, v in zip(t.rows[0].cells, ('Tâche', 'Début', 'Durée', 'Responsable')):
                 c.text = v
             try:
                 d0 = date.fromisoformat(date_debut) if date_debut else None
@@ -165,7 +166,16 @@ def export_docx(meta: dict, sections: list[dict], taches: list[dict] | None = No
                 d0 = None
             for x in taches:
                 debut = (d0 + timedelta(weeks=x['debut'])).strftime('%d/%m/%Y') if d0 else f"S{x['debut'] + 1}"
-                for c, v in zip(t.add_row().cells, (x['nom'], debut, '◆ jalon' if x.get('jalon') else f"{x['duree']} sem.")):
+                for c, v in zip(t.add_row().cells, (x['nom'], debut, '◆ jalon' if x.get('jalon') else f"{x['duree']} sem.", x.get('responsable_nom') or '')):
+                    c.text = v
+        if s.get('cle') == 'humains' and equipe:
+            doc.add_paragraph("Équipe affectée à l'affaire :")
+            t = doc.add_table(rows=1, cols=4)
+            t.style = 'Light Grid Accent 1'
+            for c, v in zip(t.rows[0].cells, ('Fonction', 'Nom', 'Rôle sur l’affaire', 'Phases')):
+                c.text = v
+            for e in equipe:
+                for c, v in zip(t.add_row().cells, (e['fonction'], e['nom'] or 'à désigner', e.get('responsabilites') or '', ', '.join(e.get('phases_libelles') or []))):
                     c.text = v
     mem = io.BytesIO()
     doc.save(mem)
@@ -294,3 +304,83 @@ def remplir_cadre(contenu: bytes, reponses: dict, identite: dict) -> tuple[bytes
     mem = io.BytesIO()
     d.save(mem)
     return mem.getvalue(), {'remplis': remplis, 'identite': identite_remplie}
+
+
+# ---------------------------------------------------------------------------- contrôle de couverture (V3, F8)
+_VIDES = set('avec dans pour sont leur leurs elle elles cette celui celle entre sans sous plus moins tous toutes faire doit devra '
+             'lors avant apres travaux chantier lot lots site present presente marche titulaire entreprise'.split())
+
+
+def _norm(t: str) -> str:
+    import unicodedata
+    t = str(t or '').replace('’', "'").lower()
+    return ''.join(c for c in unicodedata.normalize('NFD', t) if unicodedata.category(c) != 'Mn')
+
+
+def _cles(t: str) -> set:
+    return {w for w in re.findall(r'[a-z]{5,}', _norm(t)) if w not in _VIDES}
+
+
+def couverture(sections: list[dict], criteres: list[dict], vigilances: list[dict], rse: list[dict], equipe: list[dict],
+               planning_valide: bool, pages: float, pages_max) -> list[dict]:
+    """Ce que le mémoire doit couvrir et ce qu'il couvre : critères notés, vigilances du DCE, clauses RSE, équipe, planning,
+    volume. Contrôle par règles (présence d'une section rédigée, mots-clés de chaque vigilance retrouvés dans le texte)."""
+    texte = _norm(' '.join(x.get('contenu') or '' for x in sections))
+    mots_texte = set(re.findall(r'[a-z]{5,}', texte))
+    out = []
+    for c in criteres or []:
+        if re.search(r'\bprix\b|offre de prix|financi', c.get('libelle', ''), re.I):
+            continue
+        for f in c.get('sous_criteres') or [c]:
+            sec = next((x for x in sections if x.get('critere') == f['code']), None)
+            n = mots(sec['contenu']) if sec else 0
+            out.append({'type': 'Critère noté', 'libelle': f"{f['code']} {f['libelle']}" + (f" ({f.get('poids')} {f.get('unite') or c.get('unite') or ''})".rstrip() if f.get('poids') is not None else ''),
+                        'statut': 'manque' if not sec or not n else 'partiel' if n < 120 else 'ok', 'section': sec['id'] if sec else None,
+                        'detail': 'Aucune section rattachée à ce point noté.' if not sec else 'Section vide.' if not n else f'{n} mots' + (' : développer' if n < 120 else '')})
+    for v in vigilances or []:
+        cles = _cles(v.get('titre', '') + ' ' + (v.get('detail') or '')[:160])
+        if not cles:
+            continue
+        trouves = cles & mots_texte
+        taux = len(trouves) / len(cles)
+        out.append({'type': 'Vigilance du DCE', 'libelle': v.get('titre', ''), 'statut': 'ok' if taux >= .5 else 'partiel' if taux >= .25 else 'manque',
+                    'detail': f"{len(trouves)}/{len(cles)} mot(s)-clé(s) retrouvé(s)", 'source': v.get('source'), 'page': v.get('page')})
+    for theme, motif in (('Insertion sociale', r'insertion'), ('Environnement', r'dechet|environnement|carbone|reemploi')):
+        if any(x['theme'] == theme for x in rse or []):
+            ok = re.search(motif, texte)
+            out.append({'type': 'Clause RSE', 'libelle': theme, 'statut': 'ok' if ok else 'manque',
+                        'detail': 'Traité dans le texte.' if ok else 'Exigé par le DCE et absent du mémoire : engagements et justificatifs à présenter.'})
+    if equipe:
+        noms = [e['nom'] for e in equipe if e.get('nom')]
+        cites = [n for n in noms if _norm(n.split()[-1]) in texte]
+        out.append({'type': 'Équipe projet', 'libelle': f"{len(noms)} personne(s) confirmée(s)",
+                    'statut': 'ok' if noms and len(cites) == len(noms) else 'partiel',
+                    'detail': f"{len(cites)}/{len(noms)} nommée(s) dans le texte ; le tableau de l'équipe est ajouté à la section « Moyens humains » à l'export."})
+    else:
+        out.append({'type': 'Équipe projet', 'libelle': 'Équipe non confirmée', 'statut': 'manque', 'detail': "Composer et confirmer l'équipe à l'étape Équipe projet."})
+    out.append({'type': 'Planning', 'libelle': 'Planning prévisionnel', 'statut': 'ok' if planning_valide else 'partiel',
+                'detail': "Validé : ajouté à la section planning à l'export." if planning_valide else "Non validé à l'étape Planning."})
+    if pages_max:
+        out.append({'type': 'Forme', 'libelle': f'Volume : ≈ {pages:.1f} page(s) / {pages_max} maximum', 'statut': 'ok' if pages <= pages_max else 'manque',
+                     'detail': 'Dans la limite du RC.' if pages <= pages_max else 'Au-delà de la limite du RC : réduire.'})
+    return out
+
+
+SYSTEME_RELECTURE = """Tu relis le mémoire technique de SIE, entreprise d'électricité, avant sa remise à un acheteur public.
+Pour chaque critère noté, dis si la section qui y répond le couvre complètement, en partie ou pas, au regard du libellé du critère et
+des exigences du DCE fournies. Liste ce qui manque, concrètement (sans inventer d'information sur SIE). Réponds en français, uniquement en JSON."""
+
+
+def demande_relecture(criteres_sections: list[dict], vigilances: list[str]) -> str:
+    blocs = '\n\n'.join(f"[{c['code']}] Critère : {c['libelle']}\nTexte de SIE :\n{(c['texte'] or '(vide)')[:3500]}" for c in criteres_sections)
+    return f"""Exigences et vigilances du DCE à traiter dans le mémoire :
+{chr(10).join('- ' + v for v in vigilances[:25]) or '- aucune'}
+
+Format JSON attendu :
+{{"criteres": [{{"code": "2.1", "couverture": "complete|partielle|absente", "manques": ["point manquant"], "points_forts": ["point fort"]}}],
+ "general": ["remarque d'ensemble"]}}
+
+SECTIONS DU MÉMOIRE :
+
+{blocs}"""
+

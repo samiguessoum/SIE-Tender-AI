@@ -363,3 +363,6 @@ tr.pf-incomplet .pf-des div{color:#3d4a60}
 tr.pf-off td{opacity:.5}
 .pf-eq-t{table-layout:fixed;width:100%}.pf-eq-t th:nth-child(1){width:24%}.pf-eq-t th:nth-child(2){width:22%}.pf-eq-t th:nth-child(3){width:110px}.pf-eq-t th:nth-child(5){width:150px}
 .pf-eq-t select{width:100%}.pf-eq-ph label{display:flex;margin:2px 0}.pf-eq-t td:last-child{text-align:right}
+/* V3 : couverture du mémoire */
+.pf-couv-l{display:flex;gap:10px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--line)}.pf-couv-l>.badge{flex:none;min-width:64px;text-align:center}
+.pf-couv-ia{margin-top:6px;padding:6px 10px;background:#f6f4fd;border-radius:8px;font-size:13px}

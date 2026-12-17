@@ -1718,6 +1718,7 @@ def _purger_donnees(cx, cid):
     cx.execute('UPDATE devis_lignes SET article_id=NULL WHERE article_id IN (SELECT id FROM articles WHERE consultation=?)', (cid,))
     for t in TABLES_CONSULTATION:
         n[t] = cx.execute(f'DELETE FROM {t} WHERE consultation=?', (cid,)).rowcount
+    cx.execute('DELETE FROM parametres WHERE cle LIKE ?', (f'relecture.{cid}.%',))       # relectures IA du mémoire
     return {t: k for t, k in n.items() if k}
 
 
@@ -2833,9 +2834,14 @@ def memoire_export(consultation: str, lot: str = ''):
         intitule = next((l.get('intitule') or '' for l in (json.loads(an['resultat'])['fiche'].get('lots') or {}).get('valeur') or []
                          if str(l.get('code') or '') == lot), '')
     pl = _planning(consultation, lot)
+    noms = {e['collaborateur_id']: e['nom'] for e in pl['equipe'] if e['collaborateur_id']}
+    for t in pl['taches']:
+        t['responsable_nom'] = noms.get(t.get('responsable'), '')
+    eq = _equipe_memoire(consultation, lot)
     meta = {'objet': resume.get('objet') or consultation, 'acheteur': resume.get('acheteur') or '',
             'lot': (f'Lot {lot}' + (f' — {intitule}' if intitule else '')) if lot else '', 'pied': pied['valeur'] if pied else ''}
-    contenu = memoire.export_docx(meta, d['sections'], pl['taches'], (pl['planning'] or {}).get('date_debut') or '')
+    contenu = memoire.export_docx(meta, d['sections'], pl['taches'] if (pl['planning'] or {}).get('valide') or pl['taches'] else [],
+                                  (pl['planning'] or {}).get('date_debut') or '', eq)
     nom = f'Memoire_technique_SIE_{consultation}' + (f'_lot{lot}' if lot else '') + '.docx'
     journaliser(consultation, 'memoire_export', {'lot': lot, 'sections': len(d['sections']), 'pages_estimees': d['pages_estimees']})
     return Response(contenu, media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -4012,4 +4018,83 @@ def equipe_texte_memoire(consultation: str, lot: str = ''):
     if not postes:
         raise HTTPException(409, "Confirmez d'abord l'équipe projet.")
     return {'texte': equipe.texte_memoire(postes, {c['id']: c for c in d['collaborateurs']})}
+
+
+# --------------------------------------------------------------------------------------------- mémoire : couverture et relecture (V3, F8)
+def _equipe_memoire(consultation, lot):
+    ph = dict(equipe.PHASES)
+    with db() as cx:
+        rows = cx.execute('SELECT p.fonction, p.responsabilites, p.phases, c.nom, c.prenom FROM equipe_postes p LEFT JOIN collaborateurs c '
+                          'ON c.id=p.collaborateur_id WHERE p.consultation=? AND p.lot=? AND p.confirme=1 ORDER BY p.ordre, p.id', (consultation, lot)).fetchall()
+    out = [{'fonction': r['fonction'], 'responsabilites': r['responsabilites'], 'nom': f"{r['prenom'] or ''} {r['nom'] or ''}".strip(),
+            'phases_libelles': [ph.get(x, x) for x in json.loads(r['phases'] or '[]')]} for r in rows]
+    return sorted(out, key=lambda e: equipe.niveau(e['fonction']))
+
+
+def _a_couvrir(consultation, lot):
+    with db() as cx:
+        an = cx.execute('SELECT resultat FROM analyses WHERE consultation=? ORDER BY id DESC LIMIT 1', (consultation,)).fetchone()
+    resultat = json.loads(an['resultat']) if an else {'fiche': {}}
+    criteres = (resultat['fiche'].get('criteres') or {}).get('valeur') or []
+    code = lambda x: re.sub(r'^\D+', '', str(x or '')).lstrip('0')
+    vig = [a for a in _alertes(consultation) if a.get('statut') != 'Sans objet' and a.get('categorie') not in ('Administratif', 'Complétude DCE', 'Lecture', 'RSE / insertion')
+           and (not a.get('lots') or not lot or lot.lstrip('0') in [code(x) for x in a['lots']])]
+    vig += [{'titre': f"{c['theme']} : {c['texte'][:160]}", 'source': c['source'], 'page': c['page']}
+            for c in resultat.get('contraintes') or [] if not c.get('lot') or code(c['lot']) == lot.lstrip('0')][:8]
+    return criteres, vig, resultat.get('rse') or []
+
+
+@app.get('/api/memoire/{consultation}/couverture')
+def memoire_couverture(consultation: str, lot: str = ''):
+    safe_id(consultation)
+    lot = _lot_propre(lot)
+    d = _memoire(consultation, lot)
+    criteres, vig, rse = _a_couvrir(consultation, lot)
+    pl = _planning(consultation, lot)
+    lignes = memoire.couverture(d['sections'], criteres, vig, rse, _equipe_memoire(consultation, lot),
+                                bool((pl['planning'] or {}).get('valide')), d['pages_estimees'], d['pages_max'])
+    with db() as cx:
+        r = cx.execute("SELECT valeur FROM parametres WHERE cle=?", (f'relecture.{consultation}.{lot}',)).fetchone()
+    return {'lignes': lignes, 'ok': sum(1 for x in lignes if x['statut'] == 'ok'), 'total': len(lignes),
+            'relecture': json.loads(r['valeur']) if r else None}
+
+
+@app.post('/api/memoire/{consultation}/relecture')
+async def memoire_relecture(consultation: str, lot: str = ''):
+    # Relecture par l'IA : chaque critère noté face à la section qui y répond (texte écrit par SIE) et aux vigilances du DCE
+    safe_id(consultation)
+    lot = _lot_propre(lot)
+    fournisseur = _ia()
+    if fournisseur is None:
+        raise HTTPException(503, "IA non configurée : ajouter OPENAI_API_KEY dans ~/SIE_data/ia.env puis relancer.")
+    d = _memoire(consultation, lot)
+    criteres, vig, _ = _a_couvrir(consultation, lot)
+    cs = []
+    for c in criteres:
+        if re.search(r'\bprix\b|offre de prix|financi', c.get('libelle', ''), re.I):
+            continue
+        for f in c.get('sous_criteres') or [c]:
+            sec = next((x for x in d['sections'] if x.get('critere') == f['code']), None)
+            cs.append({'code': f['code'], 'libelle': f['libelle'], 'texte': sec['contenu'] if sec else ''})
+    if not cs:
+        raise HTTPException(409, 'Aucun critère noté trouvé dans le DCE')
+    texte = memoire.demande_relecture(cs, [v['titre'] for v in vig])
+    try:
+        rep = await asyncio.to_thread(fournisseur.generer, memoire.SYSTEME_RELECTURE, texte)
+        donnees = equipe.parse_json(rep['texte'])
+    except (ValueError, json.JSONDecodeError):
+        raise HTTPException(502, "Réponse de l'IA illisible : relancer.")
+    except Exception as exc:
+        raise HTTPException(502, f"Appel à l'IA impossible : {exc}")
+    codes = {c['code'] for c in cs}
+    resultat = {'criteres': [{'code': str(x.get('code')), 'couverture': x.get('couverture') if x.get('couverture') in ('complete', 'partielle', 'absente') else 'partielle',
+                              'manques': [str(m)[:300] for m in (x.get('manques') or [])][:6], 'points_forts': [str(m)[:300] for m in (x.get('points_forts') or [])][:4]}
+                             for x in donnees.get('criteres') or [] if isinstance(x, dict) and str(x.get('code')) in codes],
+                'general': [str(m)[:300] for m in (donnees.get('general') or [])][:6], 'modele': rep.get('modele'), 'date': timestamp()}
+    with LOCK, db() as cx:
+        cx.execute('INSERT INTO parametres(cle,valeur) VALUES (?,?) ON CONFLICT(cle) DO UPDATE SET valeur=excluded.valeur',
+                   (f'relecture.{consultation}.{lot}', json.dumps(resultat, ensure_ascii=False)))
+    journaliser(consultation, 'ia_relecture_memoire', {'lot': lot, 'modele': rep.get('modele'), 'criteres': len(cs),
+                                                       'caracteres_envoyes': len(texte), 'usage': rep.get('usage', {})})
+    return memoire_couverture(consultation, lot)
 
