@@ -567,10 +567,11 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
 
     # Lecture dans l'ordre de priorité ; plans, archives et diagnostics ne servent pas à la fiche.
     def version(chemin):
-        m = re.search(r'(?:\bv|version\s*|\bind(?:ice)?\s*)(\d+)\b', sans_accents(chemin).lower())
+        m = re.search(r'(?:(?<![a-z])v|version\s*|(?<![a-z])ind(?:ice)?\s*)(\d+)(?!\d)', sans_accents(chemin).lower())
         return int(m.group(1)) if m else 0
-    ordre = sorted(range(len(documents)), key=lambda i: (TYPES[inventaire[i]['type']][0], -version(documents[i]['relpath']),
-                                                         documents[i]['relpath']))
+    # Une pièce remplacée par un additif ou une nouvelle version est lue après sa remplaçante : la valeur récente l'emporte.
+    ordre = sorted(range(len(documents)), key=lambda i: (TYPES[inventaire[i]['type']][0], bool(inventaire[i].get('ancienne_version')),
+                                                         -version(documents[i]['relpath']), documents[i]['relpath']))
     pages_par_doc, scans = {}, []
     for i in ordre:
         e, d = inventaire[i], documents[i]

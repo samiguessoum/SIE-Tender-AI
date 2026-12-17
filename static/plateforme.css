@@ -323,3 +323,14 @@ tr.pf-incomplet .pf-des div{color:#3d4a60}
 .pf-cpt-cree{border:1px solid #bfe3cf;background:#f1faf4;border-radius:12px;padding:14px;display:grid;gap:8px}.pf-cpt-cree p{margin:0;color:#2f5f45;font-size:13px}
 .pf-cpt-info{border:1px solid var(--line);background:var(--bg);border-radius:12px;padding:12px 14px;font-size:13.5px}.pf-cpt-groupes{display:flex;flex-wrap:wrap;gap:14px;margin-top:8px}
 @media(max-width:900px){.pf-cpt-ligne{grid-template-columns:38px 1fr}.pf-cpt-resume,.pf-cpt-roles{grid-template-columns:1fr 1fr}}
+/* V3 : création par import du DCE, versions et additifs */
+.pf-drop.on{border-color:var(--blue);background:#eef5fb}
+.pf-actualiser{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:10px 0 0;background:#fff7e6;border-color:#f0c36d}
+.pf-lu-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 28px}
+.pf-lu-l{padding:8px 0;border-bottom:1px solid var(--line)}
+.pf-lu-l>span{display:block;font-size:12px;color:var(--muted);margin-bottom:3px}
+.pf-lu-l>div{line-height:1.5}
+.pf-versions{display:flex;flex-direction:column;gap:10px}
+.pf-version{padding:10px 12px;border:1px solid var(--line);border-radius:10px}
+.pf-chg{margin:6px 0 0 18px;padding:0}.pf-chg li{margin:2px 0}.pf-chg s{color:var(--muted)}.pf-chg span{color:#0b6b3a;font-weight:600}
+@media (max-width:800px){.pf-lu-grid{grid-template-columns:1fr}}

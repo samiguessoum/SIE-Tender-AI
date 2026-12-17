@@ -465,3 +465,18 @@ def test_versions_avec_code_de_consultation_et_type_de_piece():
     c = A.cle_version('p_2026-01-30_cdpgf_cfo_cfa_milton.xlsx', ig)
     assert a[0] == b[0] != c[0] and a[1] < b[1]
     assert A.cle_version('DPGF Lot 6.xlsx')[0] != A.cle_version('DPGF Lot 7.xlsx')[0]
+
+
+def test_additif_la_version_recente_l_emporte(tmp_path):
+    # Un additif remplace le RC (« _V2 ») : la date de remise lue est celle du RC récent, l'ancien reste dans l'inventaire.
+    d = tmp_path / 'DCE'
+    (d / 'Additif_1').mkdir(parents=True)
+    (d / '01_RC_Reglement_de_consultation.txt').write_text(
+        "REGLEMENT DE LA CONSULTATION\nDate limite de remise des offres : 15/01/2027 à 12h00\n", encoding='utf-8')
+    (d / 'Additif_1' / '01_RC_Reglement_de_consultation_V2.txt').write_text(
+        "REGLEMENT DE LA CONSULTATION\nDate limite de remise des offres : 29/01/2027 à 12h00\n", encoding='utf-8')
+    r = A.analyser(_documents_depuis_dossier(d), cache_dir=tmp_path / 'c')
+    inv = {e['relpath']: e for e in r['inventaire']}
+    assert inv['DCE/01_RC_Reglement_de_consultation.txt'].get('ancienne_version')
+    assert r['fiche']['date_limite']['valeur'].startswith('29/01/2027')
+    assert r['fiche']['date_limite']['source'].endswith('_V2.txt')

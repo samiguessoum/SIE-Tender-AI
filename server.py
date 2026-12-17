@@ -1383,8 +1383,19 @@ def analyse_documents(consultation: str):
     journaliser(consultation, 'analyse_dce', {'documents': syn['documents'], 'lus': syn['documents_lus'],
                                               'champs_extraits': len(syn['champs_extraits']), 'alertes': syn['alertes']})
     return {'consultation':consultation,'documents_scanned':syn['documents_lus'],'findings':findings[:400],
+            'date':ts,'dce_apres':[],
             'analyse':(r:=analyse_dce.appliquer_champs(resultat,_champs(consultation))),'fiche_interface':analyse_dce.fiche_pour_interface(r),
             'alertes':_alertes(consultation),'notice':resultat['avertissement']}
+
+
+def _dce_apres(consultation, depuis):
+    # Pièces du DCE arrivées après une date (additif, nouvelle version) : l'analyse correspondante est à actualiser.
+    if not depuis:
+        return []
+    with db() as cx:
+        rows = cx.execute("SELECT relpath FROM documents WHERE consultation=? AND category='dce' AND created>? ORDER BY relpath",
+                          (consultation, depuis)).fetchall()
+    return [r['relpath'] for r in rows if not r['relpath'].lower().endswith('.zip')]
 
 
 @app.get('/api/analyses/resume')
@@ -1392,7 +1403,7 @@ def analyses_resume():
     # Pour le tableau de bord et la barre de consultation : date limite et acheteur de chaque consultation analysée
     # (valeurs corrigées à la main comprises), sans charger toute l'analyse.
     with db() as cx:
-        rows = cx.execute('SELECT consultation, resultat FROM analyses WHERE id IN (SELECT MAX(id) FROM analyses GROUP BY consultation)').fetchall()
+        rows = cx.execute('SELECT consultation, created, resultat FROM analyses WHERE id IN (SELECT MAX(id) FROM analyses GROUP BY consultation)').fetchall()
     sortie = {}
     for r in rows:
         f = analyse_dce.appliquer_champs(json.loads(r['resultat']), _champs(r['consultation']))['fiche']
@@ -1401,7 +1412,9 @@ def analyses_resume():
             'date_limite': f['date_limite']['valeur'] if ok('date_limite') else None,
             'date_limite_iso': (f.get('date_limite') or {}).get('iso') if ok('date_limite') else None,
             'acheteur': f['acheteur']['valeur'] if ok('acheteur') else None,
-            'objet': f['objet']['valeur'] if ok('objet') else None}
+            'objet': f['objet']['valeur'] if ok('objet') else None,
+            'reference': f['reference']['valeur'] if ok('reference') else None,
+            'a_actualiser': len(_dce_apres(r['consultation'], r['created']))}
     return {'consultations': sortie}
 
 
@@ -1413,7 +1426,7 @@ def analyse_derniere(consultation: str):
     if not row:
         return {'consultation':consultation,'analyse':None,'alertes':_alertes(consultation)}
     resultat=analyse_dce.appliquer_champs(json.loads(row['resultat']), _champs(consultation))
-    return {'consultation':consultation,'date':row['created'],'analyse':resultat,
+    return {'consultation':consultation,'date':row['created'],'analyse':resultat,'dce_apres':_dce_apres(consultation,row['created']),
             'fiche_interface':analyse_dce.fiche_pour_interface(resultat),'alertes':_alertes(consultation)}
 
 
