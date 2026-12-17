@@ -1,0 +1,132 @@
+"""Questions à la maîtrise d'ouvrage (cahier des charges V3, F4).
+
+À partir de l'analyse du DCE, propose les questions de clarification à transmettre avant la date limite des questions :
+informations manquantes, incohérences entre pièces, pièces absentes pour un lot retenu, interfaces floues, clauses
+d'insertion incomplètes, contradictions repérées. Chaque question porte son lot, sa source, le problème identifié, une
+formulation prête à transmettre et une priorité. Règles seulement : rien n'est inventé, tout renvoie à une pièce ou à
+l'absence d'une information. SIE modifie, valide ou écarte chaque question ; l'envoi reste manuel.
+"""
+from __future__ import annotations
+
+import re
+
+PRIORITES = ('haute', 'moyenne', 'basse')
+STATUTS = ('Proposée', 'Validée', 'Écartée', 'Transmise', 'Répondue')
+
+# Informations attendues dans le RC : si l'analyse ne les trouve pas, la question est proposée
+_CHAMPS = [
+    ('criteres', 'haute', "Les critères de jugement des offres et leur pondération n'ont pas été trouvés dans le RC.",
+     "Pouvez-vous préciser les critères de jugement des offres et leur pondération, sous-critères compris ?"),
+    ('delai_execution', 'haute', "Le délai d'exécution des travaux n'est pas indiqué dans les pièces lues.",
+     "Pouvez-vous préciser le délai global d'exécution des travaux, la durée de la période de préparation et la date prévisionnelle de démarrage ?"),
+    ('visite', 'moyenne', "Le RC ne dit pas clairement si la visite du site est obligatoire.",
+     "La visite du site est-elle obligatoire ? Si oui, pouvez-vous indiquer les modalités de prise de rendez-vous et le contact à joindre ?"),
+    ('forme_prix', 'moyenne', "La forme du prix n'a pas été trouvée (global et forfaitaire, unitaire, mixte).",
+     "Pouvez-vous préciser la forme du prix (global et forfaitaire, unitaire ou mixte) et les modalités de variation des prix ?"),
+    ('variantes', 'moyenne', "Le RC ne précise pas si les variantes sont autorisées.",
+     "Les variantes sont-elles autorisées ? Des prestations supplémentaires éventuelles (PSE) sont-elles prévues ?"),
+    ('memoire_pages', 'basse', "Aucune limite ni cadre imposé n'a été trouvé pour le mémoire technique.",
+     "Le mémoire technique est-il soumis à une limite de pages ou à un cadre de réponse imposé ?"),
+]
+
+_FLOU = re.compile(r"en coordination|[àa] d[ée]finir|le cas [ée]ch[ée]ant|[ée]ventuellement|en accord avec|si n[ée]cessaire|"
+                   r"selon (?:les )?besoins?|ou (?:par )?le lot|[àa] pr[ée]ciser", re.I)
+
+
+def _code(x) -> str:
+    s = re.sub(r'^\D+', '', str(x or ''))
+    return s.lstrip('0') or ('0' if s else '')
+
+
+def _q(cle, lot, priorite, probleme, formulation, source=None, page=None):
+    return {'cle': cle, 'lot': lot or '', 'priorite': priorite, 'probleme': probleme, 'formulation': formulation,
+            'source': source or '', 'page': page}
+
+
+def proposer(analyse: dict, lots_retenus: list[str] | None = None) -> list[dict]:
+    """Questions proposées pour une analyse. `lots_retenus` : codes des lots auxquels SIE répond (vide = tous / non alloti)."""
+    f = analyse.get('fiche') or {}
+    retenus = [_code(l) for l in (lots_retenus or []) if _code(l)]
+    lots = {_code(l.get('code') or l.get('numero')): l for l in ((f.get('lots') or {}).get('valeur') or [])}
+    nom = lambda c: f"lot {c}" + (f" ({lots[c]['intitule']})" if c in lots and lots[c].get('intitule') else '')
+    out = []
+
+    # 1. Informations manquantes
+    cadre = (f.get('trame_memoire') or {}).get('statut') == 'extrait' or any(e.get('type') == 'CRT' for e in analyse.get('inventaire') or [])
+    for k, prio, probleme, formulation in _CHAMPS:
+        if k == 'memoire_pages' and cadre:
+            continue
+        if (f.get(k) or {}).get('statut') != 'extrait':
+            out.append(_q('champ:' + k, '', prio, probleme, formulation, 'Règlement de consultation (information absente)'))
+
+    # 2. Incohérences entre pièces : délais d'exécution différents
+    delais = {}
+    for c in analyse.get('contraintes') or []:
+        if c['theme'] == 'Délais':
+            m = re.search(r"d[ée]lai[^.]{0,60}?(\d{1,2})\s*mois", c['texte'], re.I)
+            if m:
+                delais.setdefault(int(m.group(1)), c)
+    if len(delais) > 1:
+        vals = sorted(delais)
+        a, b = delais[vals[0]], delais[vals[-1]]
+        out.append(_q('incoherence:delai', '', 'haute',
+                      f"Délais d'exécution différents selon les pièces : {', '.join(f'{v} mois ({delais[v]['source'].rsplit('/', 1)[-1]})' for v in vals)}.",
+                      f"Les pièces du DCE indiquent des délais d'exécution différents ({' et '.join(f'{v} mois' for v in vals)}). "
+                      "Pouvez-vous confirmer le délai contractuel à retenir et la pièce qui prévaut ?", a['source'], a['page']))
+
+    # 3. Alertes de l'analyse qui appellent une question
+    for a in analyse.get('alertes') or []:
+        t = a.get('titre') or ''
+        piece = (a.get('source') or '').rsplit('/', 1)[-1]
+        if t == 'Contradiction sur les variantes':
+            out.append(_q('alerte:variantes', '', 'haute', a.get('detail') or t,
+                          "Le RC n'autorise pas les variantes, mais certaines réponses aux questions semblent les admettre. "
+                          "Pouvez-vous confirmer si des variantes peuvent être proposées et, le cas échéant, sous quelles conditions ?",
+                          a.get('source'), a.get('page')))
+        elif t == 'Fichier vide dans le DCE':
+            out.append(_q('vide:' + piece, '', 'haute', a.get('detail') or t,
+                          f"La pièce « {piece} » du DCE est vide (0 octet). Pouvez-vous la remettre à disposition sur le profil acheteur ?",
+                          a.get('source'), a.get('page')))
+        elif t.startswith('Pièces ajoutées au DCE'):
+            out.append(_q('ajout:' + str(a.get('page')) + piece, '', 'moyenne', a.get('detail') or t,
+                          "Une réponse aux questions annonce l'ajout de pièces au DCE. Pouvez-vous confirmer la liste des pièces ajoutées "
+                          "et la version du DCE à prendre en compte ?", a.get('source'), a.get('page')))
+
+    # 4. Pièces absentes pour un lot retenu (CCTP, DPGF)
+    inv = [e for e in analyse.get('inventaire') or [] if not e.get('doublon_de') and not e.get('ancienne_version')]
+    communs = {e['type'] for e in inv if not e.get('lot')}
+    for c in retenus:
+        propres = {e['type'] for e in inv if _code(e.get('lot')) == c}
+        for t, libelle in (('CCTP', 'CCTP'), ('DPGF', 'DPGF ou bordereau de prix')):
+            if t not in propres and t not in communs:
+                out.append(_q(f'piece:{t}:{c}', c, 'haute', f"Aucun {libelle} propre au {nom(c)} dans le DCE importé.",
+                              f"Nous ne trouvons pas de {libelle} pour le {nom(c)} dans le DCE téléchargé. "
+                              "Pouvez-vous le mettre à disposition ou préciser la pièce qui en tient lieu ?",
+                              'Inventaire du DCE (pièce absente)'))
+
+    # 5. Interfaces imprécises entre un lot retenu et un autre lot
+    for i in analyse.get('interfaces') or []:
+        if retenus and i['lot'] not in retenus:
+            continue
+        flou = next((e for e in i['extraits'] if _FLOU.search(e['texte'])), None)
+        if flou:
+            out.append(_q(f"interface:{i['lot']}:{i['autre']}", i['lot'], 'moyenne',
+                          f"Répartition imprécise entre le {nom(i['lot'])} et le {nom(i['autre'])} : « {flou['texte'][:220]} »",
+                          f"Concernant l'interface entre le {nom(i['lot'])} et le {nom(i['autre'])}, pouvez-vous préciser quel lot "
+                          f"réalise et chiffre la prestation suivante : « {flou['texte'][:220]} » ?", flou['source'], flou['page']))
+
+    # 6. Clause d'insertion sans volume d'heures
+    ins = [x for x in analyse.get('rse') or [] if x['theme'] == 'Insertion sociale' and not x.get('critere')]
+    if ins and not ((f.get('heures_insertion') or {}).get('valeur')):
+        x = ins[0]
+        cible = ', '.join(nom(c) for c in retenus) or 'le marché'
+        out.append(_q('insertion:heures', '', 'moyenne', "Une clause d'insertion sociale est prévue, sans nombre d'heures repéré par lot.",
+                      f"Une clause d'insertion sociale est prévue. Pouvez-vous préciser le nombre d'heures d'insertion attendu pour {cible}, "
+                      "les publics éligibles et les modalités de suivi (facilitateur) ?", x['source'], x['page']))
+
+    vues, uniques = set(), []
+    for q in out:
+        if q['cle'] not in vues:
+            vues.add(q['cle'])
+            uniques.append(q)
+    return uniques

@@ -30,6 +30,7 @@ from openpyxl import load_workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 
 import analyse_dce
+import questions_moa
 import dpgf_acheteur
 import controle_final
 import redaction_ia
@@ -174,6 +175,14 @@ def setup():
         # Corrections manuelles du classement des pièces du DCE (type et/ou lot), réappliquées à chaque analyse
         cx.execute('CREATE TABLE IF NOT EXISTS pieces_corrections (consultation TEXT NOT NULL, relpath TEXT NOT NULL, type TEXT, lot TEXT, '
                    'auteur TEXT NOT NULL DEFAULT \'\', created TEXT NOT NULL, PRIMARY KEY (consultation, relpath))')
+        # Questions à la maîtrise d'ouvrage (proposées par règles ou ajoutées par SIE, validées puis transmises à la main)
+        cx.execute('CREATE TABLE IF NOT EXISTS questions_moa (id INTEGER PRIMARY KEY AUTOINCREMENT, consultation TEXT NOT NULL, '
+                   'cle TEXT NOT NULL DEFAULT \'\', lot TEXT NOT NULL DEFAULT \'\', source TEXT NOT NULL DEFAULT \'\', page INTEGER, '
+                   'probleme TEXT NOT NULL DEFAULT \'\', formulation TEXT NOT NULL, priorite TEXT NOT NULL DEFAULT \'moyenne\', '
+                   'statut TEXT NOT NULL DEFAULT \'Proposée\', reponse TEXT NOT NULL DEFAULT \'\', date_reponse TEXT NOT NULL DEFAULT \'\', '
+                   'origine TEXT NOT NULL DEFAULT \'auto\', modifie INTEGER NOT NULL DEFAULT 0, ordre INTEGER NOT NULL DEFAULT 0, '
+                   'created TEXT NOT NULL, updated TEXT NOT NULL)')
+        cx.execute('CREATE INDEX IF NOT EXISTS questions_moa_consultation ON questions_moa(consultation, ordre, id)')
         # Brouillons produits par l'IA (historique ; le mémoire n'est modifié que sur action de l'utilisateur)
         cx.execute('CREATE TABLE IF NOT EXISTS ia_redactions (id INTEGER PRIMARY KEY AUTOINCREMENT, consultation TEXT NOT NULL, '
                    'critere TEXT NOT NULL, lot TEXT NOT NULL DEFAULT \'\', texte TEXT NOT NULL, resultat TEXT NOT NULL, '
@@ -1404,6 +1413,13 @@ def analyses_resume():
     # (valeurs corrigées à la main comprises), sans charger toute l'analyse.
     with db() as cx:
         rows = cx.execute('SELECT consultation, created, resultat FROM analyses WHERE id IN (SELECT MAX(id) FROM analyses GROUP BY consultation)').fetchall()
+        qs = {}
+        for q in cx.execute('SELECT consultation, statut FROM questions_moa').fetchall():
+            e = qs.setdefault(q['consultation'], {'total': 0, 'a_traiter': 0, 'a_transmettre': 0})
+            if q['statut'] != 'Écartée':
+                e['total'] += 1
+            e['a_traiter'] += q['statut'] == 'Proposée'
+            e['a_transmettre'] += q['statut'] == 'Validée'
     sortie = {}
     for r in rows:
         f = analyse_dce.appliquer_champs(json.loads(r['resultat']), _champs(r['consultation']))['fiche']
@@ -1414,7 +1430,8 @@ def analyses_resume():
             'acheteur': f['acheteur']['valeur'] if ok('acheteur') else None,
             'objet': f['objet']['valeur'] if ok('objet') else None,
             'reference': f['reference']['valeur'] if ok('reference') else None,
-            'a_actualiser': len(_dce_apres(r['consultation'], r['created']))}
+            'a_actualiser': len(_dce_apres(r['consultation'], r['created'])),
+            'questions': qs.get(r['consultation'], {'total': 0, 'a_traiter': 0, 'a_transmettre': 0})}
     return {'consultations': sortie}
 
 
@@ -1662,7 +1679,7 @@ async def parametres_import(file: UploadFile = File(...)):
 # pas partie : il est conservé). Les lignes de demandes et de devis suivent leur demande / leur devis.
 TABLES_CONSULTATION = ('documents', 'analyses', 'alertes', 'dpgf_saisies', 'controle_derogations', 'champs_valides',
                        'ia_analyses', 'articles', 'chiffrage_dossiers', 'demandes_prix', 'devis', 'plannings',
-                       'planning_taches', 'memoires', 'memoire_sections', 'pieces_corrections', 'ia_redactions')
+                       'planning_taches', 'memoires', 'memoire_sections', 'pieces_corrections', 'ia_redactions', 'questions_moa')
 # Espace réservé de la bibliothèque des mémoires de SIE (fichiers sans consultation propre) : jamais une donnée orpheline
 ESPACES_RESERVES = {'ARCHIVES-SIE'}
 TABLES_LOT = {'articles': 'articles chiffrés', 'demandes_prix': 'demandes de prix', 'devis': 'devis',
@@ -3515,4 +3532,148 @@ def search_archives(q: str):
 if __name__=='__main__':
     import uvicorn
     uvicorn.run('server:app', host='127.0.0.1', port=int(os.environ.get('PORT','8000')), reload=False)
+
+
+# --------------------------------------------------------------------------------------------- questions à la MOA (V3, F4)
+def _questions(consultation):
+    with db() as cx:
+        rows = cx.execute('SELECT * FROM questions_moa WHERE consultation=? ORDER BY ordre, id', (consultation,)).fetchall()
+    return {'consultation': consultation, 'questions': [dict(r) for r in rows],
+            'statuts': list(questions_moa.STATUTS), 'priorites': list(questions_moa.PRIORITES)}
+
+
+@app.get('/api/questions/{consultation}')
+def questions_lire(consultation: str):
+    safe_id(consultation)
+    return _questions(consultation)
+
+
+@app.post('/api/questions/{consultation}/proposer')
+def questions_proposer(consultation: str):
+    # Propose les questions à partir de la dernière analyse. Les questions déjà validées, modifiées ou ajoutées à la main
+    # sont conservées ; une proposition devenue sans objet (information trouvée après un additif) est retirée.
+    safe_id(consultation)
+    with db() as cx:
+        an = cx.execute('SELECT resultat FROM analyses WHERE consultation=? ORDER BY id DESC LIMIT 1', (consultation,)).fetchone()
+    if not an:
+        raise HTTPException(400, 'Analysez d\'abord le DCE')
+    analyse = analyse_dce.appliquer_champs(json.loads(an['resultat']), _champs(consultation))
+    analyse['alertes'] = _alertes(consultation)
+    fiche = _lots_fiche(consultation)
+    retenus = [l.get('code') or l.get('numero') for l in (fiche.get('lots') or []) if l.get('retenu')]
+    props = questions_moa.proposer(analyse, None if fiche.get('nonAlloti') else retenus)
+    ts, ajoutees, retirees = timestamp(), 0, 0
+    with LOCK, db() as cx:
+        existantes = {r['cle']: dict(r) for r in cx.execute("SELECT * FROM questions_moa WHERE consultation=? AND cle<>''", (consultation,)).fetchall()}
+        cles = {q['cle'] for q in props}
+        for cle, q in existantes.items():
+            if cle not in cles and q['origine'] == 'auto' and q['statut'] == 'Proposée' and not q['modifie']:
+                cx.execute('DELETE FROM questions_moa WHERE id=?', (q['id'],))
+                retirees += 1
+        n = cx.execute('SELECT COALESCE(MAX(ordre),0) AS m FROM questions_moa WHERE consultation=?', (consultation,)).fetchone()['m']
+        for q in props:
+            if q['cle'] in existantes:
+                continue
+            n += 1
+            cx.execute('INSERT INTO questions_moa(consultation,cle,lot,source,page,probleme,formulation,priorite,statut,origine,ordre,created,updated) '
+                       "VALUES (?,?,?,?,?,?,?,?,'Proposée','auto',?,?,?)",
+                       (consultation, q['cle'], q['lot'], q['source'], q['page'], q['probleme'], q['formulation'], q['priorite'], n, ts, ts))
+            ajoutees += 1
+    journaliser(consultation, 'questions_proposees', {'ajoutees': ajoutees, 'retirees': retirees})
+    return {**_questions(consultation), 'ajoutees': ajoutees, 'retirees': retirees}
+
+
+def _champs_question(b, partiel=True):
+    out = {}
+    for k, n in (('lot', 30), ('source', 300), ('probleme', 2000), ('formulation', 4000), ('reponse', 8000), ('date_reponse', 10)):
+        if k in b:
+            out[k] = str(b.get(k) or '').strip()[:n]
+    if 'page' in b:
+        try:
+            out['page'] = int(b['page']) if b.get('page') not in (None, '') else None
+        except (TypeError, ValueError):
+            raise HTTPException(400, 'Page invalide')
+    if 'priorite' in b:
+        if b['priorite'] not in questions_moa.PRIORITES:
+            raise HTTPException(400, 'Priorité invalide')
+        out['priorite'] = b['priorite']
+    if 'statut' in b:
+        if b['statut'] not in questions_moa.STATUTS:
+            raise HTTPException(400, 'Statut invalide')
+        out['statut'] = b['statut']
+    if 'formulation' in out and not out['formulation']:
+        raise HTTPException(400, 'La question ne peut pas être vide')
+    return out
+
+
+@app.post('/api/questions/{consultation}')
+async def questions_ajouter(consultation: str, request: Request):
+    safe_id(consultation)
+    c = _champs_question(await request.json())
+    if not c.get('formulation'):
+        raise HTTPException(400, 'Saisissez la question')
+    ts = timestamp()
+    with LOCK, db() as cx:
+        n = cx.execute('SELECT COALESCE(MAX(ordre),0) AS m FROM questions_moa WHERE consultation=?', (consultation,)).fetchone()['m']
+        cx.execute('INSERT INTO questions_moa(consultation,cle,lot,source,page,probleme,formulation,priorite,statut,origine,modifie,ordre,created,updated) '
+                   "VALUES (?,'',?,?,?,?,?,?,?,'manuel',1,?,?,?)",
+                   (consultation, c.get('lot', ''), c.get('source', ''), c.get('page'), c.get('probleme', ''), c['formulation'],
+                    c.get('priorite', 'moyenne'), c.get('statut', 'Validée'), n + 1, ts, ts))
+    journaliser(consultation, 'question_ajoutee', {'lot': c.get('lot', '')})
+    return _questions(consultation)
+
+
+@app.put('/api/questions/{consultation}/{qid}')
+async def questions_modifier(consultation: str, qid: int, request: Request):
+    safe_id(consultation)
+    c = _champs_question(await request.json())
+    if c.get('reponse') and 'statut' not in c:
+        c['statut'] = 'Répondue'          # une réponse saisie clôt la question
+    if not c:
+        return _questions(consultation)
+    modifie = any(k in c for k in ('formulation', 'probleme', 'lot', 'priorite'))
+    with LOCK, db() as cx:
+        if not cx.execute('SELECT id FROM questions_moa WHERE consultation=? AND id=?', (consultation, qid)).fetchone():
+            raise HTTPException(404, 'Question introuvable')
+        cx.execute(f"UPDATE questions_moa SET {', '.join(k + '=?' for k in c)}, modifie=CASE WHEN ?=1 THEN 1 ELSE modifie END, updated=? "
+                   'WHERE consultation=? AND id=?', (*c.values(), 1 if modifie else 0, timestamp(), consultation, qid))
+    journaliser(consultation, 'question_modifiee', {'id': qid, **{k: v for k, v in c.items() if k in ('statut', 'priorite')}})
+    return _questions(consultation)
+
+
+@app.delete('/api/questions/{consultation}/{qid}')
+def questions_supprimer(consultation: str, qid: int):
+    safe_id(consultation)
+    with LOCK, db() as cx:
+        cx.execute('DELETE FROM questions_moa WHERE consultation=? AND id=?', (consultation, qid))
+    return _questions(consultation)
+
+
+@app.get('/api/questions/{consultation}/export.docx')
+def questions_export(consultation: str, tout: int = 0):
+    # Liste prête à transmettre (questions validées ou transmises), sans référence interne à SIE
+    safe_id(consultation)
+    qs = [q for q in _questions(consultation)['questions'] if tout or q['statut'] in ('Validée', 'Transmise', 'Répondue')]
+    if not qs:
+        raise HTTPException(404, 'Aucune question validée à exporter')
+    resume = analyses_resume()['consultations'].get(consultation, {})
+    doc = Document()
+    doc.add_heading('Questions des candidats', level=1)
+    doc.add_paragraph(f"Consultation : {resume.get('reference') or consultation}" + (f" — {resume['objet']}" if resume.get('objet') else ''))
+    t = doc.add_table(rows=1, cols=4)
+    t.style = 'Table Grid'
+    for cell, titre in zip(t.rows[0].cells, ('N°', 'Lot', 'Pièce concernée', 'Question')):
+        cell.text = titre
+        cell.paragraphs[0].runs[0].bold = True
+    for i, q in enumerate(qs, 1):
+        piece = q['source'] if q['source'] and '(' not in q['source'] else ''
+        piece = piece.rsplit('/', 1)[-1] + (f", page {q['page']}" if piece and q.get('page') else '')
+        for cell, v in zip(t.add_row().cells, (str(i), f"Lot {q['lot']}" if q['lot'] else 'Tous lots', piece, q['formulation'])):
+            cell.text = v
+    flux = io.BytesIO()
+    doc.save(flux)
+    journaliser(consultation, 'questions_export', {'questions': len(qs)})
+    nom = f"Questions {resume.get('reference') or consultation}.docx"
+    return Response(flux.getvalue(), media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                    headers={'Content-Disposition': "attachment; filename*=utf-8''" + quote(nom)})
 

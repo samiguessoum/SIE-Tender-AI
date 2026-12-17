@@ -343,3 +343,12 @@ tr.pf-incomplet .pf-des div{color:#3d4a60}
 .pf-averif ul{margin:0;padding-left:18px}.pf-averif li{margin:4px 0}
 @media (max-width:1000px){.pf-nivs{grid-template-columns:1fr}}
 .pf-niv .pf-alerte-a select{min-width:120px}
+/* V3 : questions à la MOA */
+.pf-qs{display:flex;flex-direction:column;gap:12px}
+.pf-q{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:#fff;display:flex;flex-direction:column;gap:8px}
+.pf-q.off{opacity:.55}.pf-q-new{border-color:var(--blue);outline:none}
+.pf-q-t{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.pf-q-a{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+.pf-q-p{font-size:13px;color:#4a5668;line-height:1.5}
+.pf-q textarea{width:100%;resize:vertical;font:inherit}
+.pf-q-opts{font-size:13px;color:var(--muted)}.pf-q-opts label{display:flex;align-items:center;gap:6px}
+.pf-q-rep{background:#f4f9f6;border-radius:8px;padding:8px 10px}

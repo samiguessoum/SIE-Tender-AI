@@ -25,7 +25,7 @@ pfEtats=function(id){
  const v3=pfV3[id]||{};
  return {...e,
   lots:pfPerimetreOk(id)?'fait':((f.lots||[]).length?'encours':'afaire'),
-  questions:v3.questions||'afaire',rag:v3.rag||'afaire',equipe:v3.equipe||'afaire'};
+  questions:pfEtatQuestions(id),rag:v3.rag||'afaire',equipe:v3.equipe||'afaire'};
 };
 pfProchaine=function(id){const e=pfEtats(id);return PF_ETAPES.find(([k])=>e[k]!=='fait')||null};
 
@@ -123,8 +123,6 @@ function pfEtapeAVenir(titre,desc,points){
  return pfTete(titre,desc)+pfCarte('Étape en cours de développement','Cette étape du nouveau parcours arrive dans une prochaine version. Voici ce qu’elle fera.','',
   `<div class="card-body"><ul class="pf-ol">${points.map(p=>`<li>${esc(p)}</li>`).join('')}</ul></div>`);
 }
-const pfQuestionsV3=()=>pfEtapeAVenir('Questions à la maîtrise d’ouvrage','Dès l’analyse du DCE, les questions de clarification à transmettre avant la date limite.',
- ['Questions proposées par lot à partir des alertes, incohérences, risques et informations manquantes','Pour chacune : lot, source, problème identifié, formulation prête à transmettre, priorité','Modification, validation et export de la liste ; envoi manuel par SIE','Intégration des réponses reçues et actualisation de l’analyse']);
 const pfRagV3=()=>pfEtapeAVenir('Affaires similaires','Les affaires passées de SIE les plus proches de cette consultation, trouvées dans les archives par le moteur de l’équipe 1.',
  ['Recherche par nature des travaux, lots, typologie, contraintes, phasage et délais','Pour chaque affaire : similitudes, documents exploitables et justification','Sélection ou rejet des références par SIE']);
 const pfEquipeV3=()=>pfEtapeAVenir('Équipe projet','Une équipe nominative dimensionnée pour l’affaire, à partir des collaborateurs réels de SIE.',
@@ -338,6 +336,104 @@ function pfAnalyseV3(){
   html=html.replace('<!--PF-CORPS-->',a&&a.analyse?pfSyntheseParLot(id,a.analyse):'')}
  return html;
 }
+
+
+// ---------------------------------------------------------------------------------------------- étape 4 : questions à la maîtrise d'ouvrage (F4)
+// Questions proposées par règles à partir de l'analyse (informations manquantes, incohérences, pièces absentes, interfaces
+// floues, clause d'insertion incomplète), modifiables, validées ou écartées par SIE, exportées en Word ; l'envoi reste manuel.
+// Les réponses reçues se saisissent ici et sont reprises dans la synthèse par lot.
+const pfQ={};let pfQFiltre='atraiter',pfQEdit=null,pfQOcc='';
+const PF_Q_FILTRES=[['atraiter','À traiter',q=>q.statut==='Proposée'],['validees','À transmettre',q=>q.statut==='Validée'],['transmises','Transmises',q=>q.statut==='Transmise'],['repondues','Répondues',q=>q.statut==='Répondue'],['ecartees','Écartées',q=>q.statut==='Écartée'],['toutes','Toutes',q=>true]];
+function pfEtatQuestions(id){
+ const l=pfQ[id]&&pfQ[id].questions;let t,a;
+ if(l){const v=l.filter(q=>q.statut!=='Écartée');t=v.length;a=v.filter(q=>q.statut==='Proposée').length}
+ else{const r=((typeof pfAnaResume!=='undefined'&&pfAnaResume)||{})[id];if(!r||!r.questions)return 'afaire';t=r.questions.total;a=r.questions.a_traiter}
+ return t?(a?'encours':'fait'):'afaire';
+}
+async function pfQCharger(id){try{pfQ[id]=await sieJson('/api/questions/'+encodeURIComponent(id))}catch(e){pfQ[id]={questions:[],erreur:e.message}}if(state.view==='questions'||state.view==='analyse')render()}
+async function pfQAppel(url,opts,msg){
+ const id=sieCurrentId();
+ try{const r=await sieJson('/api/questions/'+encodeURIComponent(id)+url,opts);pfQ[id]=r;if(msg)toast(typeof msg==='function'?msg(r):msg);if(typeof pfAnaResumeRecharger==='function')pfAnaResumeRecharger()}
+ catch(e){alert(e.message)}
+ pfQOcc='';render();
+}
+const pfQJson=(m,b)=>({method:m,headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
+function pfQProposer(){pfQOcc='proposer';render();pfQAppel('/proposer',{method:'POST'},r=>r.ajoutees||r.retirees?`${r.ajoutees} question(s) proposée(s)${r.retirees?', '+r.retirees+' retirée(s) devenue(s) sans objet':''}.`:'Aucune nouvelle question : les propositions sont à jour.')}
+function pfQMaj(qid,champs,msg){pfQAppel('/'+qid,pfQJson('PUT',champs),msg)}
+function pfQSuppr(qid){if(confirm('Supprimer cette question ?'))pfQAppel('/'+qid,{method:'DELETE'},'Question supprimée.')}
+function pfQAjouter(){pfQEdit={id:0,lot:'',priorite:'moyenne',probleme:'',formulation:'',source:''};pfQFiltre='validees';render();setTimeout(()=>document.getElementById('pf-q-form')?.focus(),30)}
+function pfQEnregistrerNouvelle(){
+ const g=k=>document.getElementById('pf-qn-'+k)?.value||'';
+ if(!g('formulation').trim()){alert('Saisissez la question.');return}
+ pfQEdit=null;pfQAppel('',pfQJson('POST',{lot:g('lot'),priorite:g('priorite'),probleme:g('probleme'),formulation:g('formulation'),statut:'Validée'}),'Question ajoutée et validée.');
+}
+async function pfQTransmettre(){
+ const id=sieCurrentId(),v=(pfQ[id].questions||[]).filter(q=>q.statut==='Validée');if(!v.length)return;
+ if(!confirm(`Marquer ${v.length} question(s) comme transmises à l’acheteur ? (L’envoi se fait par vous, sur le profil acheteur.)`))return;
+ for(const q of v)await sieJson('/api/questions/'+encodeURIComponent(id)+'/'+q.id,pfQJson('PUT',{statut:'Transmise'})).catch(()=>{});
+ await pfQCharger(id);toast(v.length+' question(s) marquée(s) comme transmises.');
+}
+function pfQCopier(){
+ const id=sieCurrentId(),v=(pfQ[id].questions||[]).filter(q=>['Validée','Transmise'].includes(q.statut));
+ const txt=v.map((q,i)=>`${i+1}. ${q.lot?'Lot '+q.lot+' — ':''}${q.formulation}`).join('\n\n');
+ (navigator.clipboard?navigator.clipboard.writeText(txt):Promise.reject()).then(()=>toast(v.length+' question(s) copiée(s) : collez-les sur le profil acheteur.')).catch(()=>{prompt('Copiez le texte :',txt)});
+}
+function pfQSource(q){
+ if(!q.source)return '';const f=pfFichierParSource(q.source);
+ return f?sieSrc({source:q.source,page:q.page}):`<span class="sourcechip">${esc(q.source)}</span>`;
+}
+function pfQCarte(q,lots){
+ const pr={haute:'red',moyenne:'amber',basse:'gray'}[q.priorite]||'gray',st={Proposée:'amber',Validée:'blue',Transmise:'blue',Répondue:'green',Écartée:'gray'}[q.statut];
+ const optLots=`<option value="">Tous lots</option>${lots.map(l=>`<option value="${pfAttr(l.c)}" ${String(q.lot)===l.c?'selected':''}>Lot ${esc(l.c)}</option>`).join('')}`;
+ const actions=q.statut==='Proposée'?`<button class="btn sm primary" onclick="pfQMaj(${q.id},{statut:'Validée'},'Question validée.')">✓ Valider</button><button class="btn sm ghost" onclick="pfQMaj(${q.id},{statut:'Écartée'},'Question écartée.')">Écarter</button>`
+  :q.statut==='Écartée'?`<button class="btn sm ghost" onclick="pfQMaj(${q.id},{statut:'Proposée'})">Rétablir</button>`
+  :q.statut==='Validée'?`<button class="btn sm ghost" onclick="pfQMaj(${q.id},{statut:'Proposée'})">Annuler la validation</button><button class="btn sm" onclick="pfQMaj(${q.id},{statut:'Transmise'},'Marquée comme transmise.')">Marquer transmise</button>`:'';
+ const repondre=['Transmise','Répondue'].includes(q.statut)?`<div class="pf-q-rep"><label class="pf-f"><span>Réponse de l’acheteur ${q.date_reponse?'· '+esc(new Date(q.date_reponse).toLocaleDateString('fr-FR')):''}</span><textarea class="field" rows="3" placeholder="Collez ici la réponse publiée par l’acheteur" onchange="pfQMaj(${q.id},{reponse:this.value,date_reponse:new Date().toISOString().slice(0,10)},'Réponse enregistrée : reprise dans la synthèse par lot.')">${esc(q.reponse||'')}</textarea></label></div>`:'';
+ return `<div class="pf-q ${q.statut==='Écartée'?'off':''}"><div class="pf-q-t"><span class="badge ${pr}">Priorité ${esc(q.priorite)}</span> <span class="badge ${st}">${esc(q.statut)}</span> ${q.lot?`<span class="badge blue">Lot ${esc(q.lot)}</span>`:'<span class="badge gray">Tous lots</span>'} ${q.origine==='manuel'?'<span class="badge gray">Ajoutée par SIE</span>':q.modifie?'<span class="badge gray">Modifiée</span>':''}<span class="pf-q-a">${actions}<button class="btn sm ghost pf-ico" title="Supprimer" onclick="pfQSuppr(${q.id})">✕</button></span></div>
+  ${q.probleme?`<div class="pf-q-p"><b>Problème identifié :</b> ${esc(q.probleme)} ${pfQSource(q)}</div>`:pfQSource(q)?`<div class="pf-q-p">${pfQSource(q)}</div>`:''}
+  <label class="pf-f"><span>Question à transmettre</span><textarea class="field" rows="2" ${q.statut==='Transmise'||q.statut==='Répondue'?'readonly':''} onchange="pfQMaj(${q.id},{formulation:this.value},'Question modifiée.')">${esc(q.formulation)}</textarea></label>
+  <div class="pf-inline pf-q-opts"><label>Priorité <select class="field sm" onchange="pfQMaj(${q.id},{priorite:this.value})">${['haute','moyenne','basse'].map(p=>`<option ${q.priorite===p?'selected':''}>${p}</option>`).join('')}</select></label><label>Lot <select class="field sm" onchange="pfQMaj(${q.id},{lot:this.value})">${optLots}</select></label></div>${repondre}</div>`;
+}
+function pfQuestionsV3(){
+ const id=sieCurrentId(),d=pfQ[id],a=sieAnalyses[id];
+ if(!d){pfQ[id]={chargement:true};pfQCharger(id)}
+ if(!a){sieAnalyses[id]={chargement:true};sieLoadAnalyse(id).then(render)}
+ const dq=pfDateQuestions(id);
+ const tete=pfTete('Questions à la maîtrise d’ouvrage',`Questions de clarification à transmettre à l’acheteur avant la date limite${dq.txt&&dq.txt!=='—'?' du <b>'+esc(dq.txt)+'</b> '+(dq.j!=null?(dq.j<0?'<span class="badge gray">Passée</span>':pfBadgeJ(dq.j)):''):''}. L’outil les propose à partir de l’analyse ; vous les modifiez, validez et transmettez vous-même.`,
+  a&&a.analyse?`<button class="btn ${d&&(d.questions||[]).length?'':'primary'}" ${pfQOcc?'disabled':''} onclick="pfQProposer()">${pfQOcc==='proposer'?'<span class="pf-spin"></span> Lecture…':d&&(d.questions||[]).length?'↻ Actualiser les propositions':'✦ Proposer les questions'}</button><button class="btn" onclick="pfQAjouter()">＋ Ajouter</button>`:'');
+ if(!a||a.chargement||!d||d.chargement)return tete+pfCarte('Chargement…','','',pfVide('<span class="pf-spin"></span>'));
+ if(!a.analyse)return tete+pfCarte('Analyse du DCE nécessaire','','',pfVide('Les questions sont proposées à partir de l’analyse du DCE.',`<button class="btn primary" onclick="go('analyse')">Analyse et synthèse →</button>`));
+ const qs=d.questions||[],fi=state.fiches[id]||{};
+ const lots=((fi.lots||[]).filter(l=>l.retenu).map(l=>({c:pfCodeN(l.code||l.numero)}))).concat(((a.analyse.fiche.lots||{}).valeur||[]).filter(l=>!(fi.lots||[]).some(x=>x.retenu&&pfCodeN(x.code||x.numero)===pfCodeN(l.code||l.numero))).map(l=>({c:pfCodeN(l.code||l.numero)})));
+ const n=k=>qs.filter(PF_Q_FILTRES.find(x=>x[0]===k)[2]).length;
+ const kpis=`<div class="pf-kpis small4"><div class="pf-kpi ${n('atraiter')?'warn':''}"><span>À traiter</span><b>${n('atraiter')}</b><small>propositions à valider ou écarter</small></div><div class="pf-kpi"><span>À transmettre</span><b>${n('validees')}</b><small>validées par SIE</small></div><div class="pf-kpi"><span>Transmises</span><b>${n('transmises')}</b><small>en attente de réponse</small></div><div class="pf-kpi"><span>Répondues</span><b>${n('repondues')}</b><small>reprises dans l’analyse</small></div></div>`;
+ const filtre=PF_Q_FILTRES.find(x=>x[0]===pfQFiltre)||PF_Q_FILTRES[0];
+ const liste=qs.filter(filtre[2]).sort((x,y)=>['haute','moyenne','basse'].indexOf(x.priorite)-['haute','moyenne','basse'].indexOf(y.priorite)||x.ordre-y.ordre);
+ const nouvelle=pfQEdit?`<div class="pf-q pf-q-new" id="pf-q-form" tabindex="-1"><div class="pf-q-t"><b>Nouvelle question</b></div><div class="pf-grid2"><label class="pf-f"><span>Lot</span><select class="field" id="pf-qn-lot"><option value="">Tous lots</option>${lots.map(l=>`<option value="${pfAttr(l.c)}">Lot ${esc(l.c)}</option>`).join('')}</select></label><label class="pf-f"><span>Priorité</span><select class="field" id="pf-qn-priorite"><option>haute</option><option selected>moyenne</option><option>basse</option></select></label></div>
+  <label class="pf-f"><span>Problème identifié (interne, non transmis)</span><input class="field" id="pf-qn-probleme"></label><label class="pf-f"><span>Question à transmettre</span><textarea class="field" rows="3" id="pf-qn-formulation"></textarea></label><div class="pf-edit-actions"><button class="btn sm" onclick="pfQEdit=null;render()">Annuler</button><button class="btn sm primary" onclick="pfQEnregistrerNouvelle()">Ajouter</button></div></div>`:'';
+ const outils=`<div class="pf-seg">${PF_Q_FILTRES.map(([k,l])=>`<button class="${pfQFiltre===k?'on':''}" onclick="pfQFiltre='${k}';render()">${l} <b class="pf-count-b">${n(k)}</b></button>`).join('')}</div>`;
+ const aTrans=n('validees')+n('transmises');
+ const transmettre=pfCarte('Transmettre à l’acheteur','Exportez la liste des questions validées (Word) ou copiez-la pour la coller sur le profil acheteur. Rien n’est envoyé par l’outil.','',`<div class="card-body pf-inline"><a class="btn ${aTrans?'primary':''}" ${aTrans?`href="/api/questions/${encodeURIComponent(id)}/export.docx"`:'aria-disabled="true" onclick="return false" style="opacity:.5"'}>↓ Exporter en Word</a><button class="btn" ${aTrans?'':'disabled'} onclick="pfQCopier()">⧉ Copier le texte</button><button class="btn ghost" ${n('validees')?'':'disabled'} onclick="pfQTransmettre()">Marquer les validées comme transmises</button></div>`);
+ const vide=!qs.length?pfVide('Aucune question pour l’instant. Lancez les propositions : l’outil relit l’analyse (informations manquantes, incohérences, pièces absentes, interfaces imprécises, clause d’insertion).',`<button class="btn primary" onclick="pfQProposer()">✦ Proposer les questions</button>`):'';
+ return tete+kpis+(qs.length||pfQEdit?pfCarte('Questions',filtre[0]==='atraiter'&&!liste.length&&qs.length?'Toutes les propositions ont été traitées.':'Triées par priorité. Les modifications sont enregistrées à la sortie du champ.',outils,`<div class="card-body pf-qs">${nouvelle}${liste.map(q=>pfQCarte(q,lots)).join('')||(pfQEdit?'':'<p class="small muted">Aucune question dans cette catégorie.</p>')}</div>`):pfCarte('Questions','','',vide))
+  +(qs.length?transmettre:'')
+  +(n('repondues')?`<p class="pf-note">Les réponses saisies apparaissent dans « Analyse et synthèse », lot par lot. Si l’acheteur publie un document de réponses, importez-le aussi dans Pièces du DCE (nature « Réponses aux questions ») puis actualisez l’analyse.</p>`:'');
+}
+// Réponses de la MOA reprises dans la synthèse par lot
+const pfSyntheseLotQ=pfSyntheseLot;
+pfSyntheseLot=function(id,an,lot,ret){
+ const html=pfSyntheseLotQ(id,an,lot,ret);if(!pfQ[id]){pfQ[id]={chargement:true};pfQCharger(id);return html}
+ const lc=lot?pfCodeN(lot.code||lot.numero):'';
+ const rep=(pfQ[id].questions||[]).filter(q=>q.statut==='Répondue'&&(!lc||!q.lot||q.lot===lc));
+ const att=(pfQ[id].questions||[]).filter(q=>q.statut==='Transmise'&&(!lc||!q.lot||q.lot===lc)).length;
+ if(!rep.length&&!att)return html;
+ const bloc=`<div class="card-body" style="border-top:1px solid var(--line)"><h4 class="pf-h4">Réponses de la maîtrise d’ouvrage ${att?`<span class="badge amber">${att} en attente</span>`:''}</h4>${rep.map(q=>`<div class="pf-regle"><b>Q :</b> ${esc(q.formulation)}<div><b>R :</b> ${esc(q.reponse)}</div></div>`).join('')||'<p class="small muted">Aucune réponse reçue pour l’instant.</p>'}</div>`;
+ let out=html.replace(/<div class="card-body pf-averif"/,bloc+'<div class="card-body pf-averif"');
+ // Information manquante à laquelle l'acheteur a répondu : à reporter dans l'analyse (Corriger / Compléter)
+ for(const q of rep.filter(q=>String(q.cle||'').startsWith('champ:'))){const k=q.cle.slice(6);
+  out=out.replace(new RegExp(`(<button class="pf-lienbtn" onclick="pfAnaEdit='${k}';[^"]*">[^<]*</button>)`),`$1 <span class="badge green" title="${pfAttr(q.reponse)}">réponse MOA reçue : à reporter</span>`)}
+ return out;
+};
 
 // ---------------------------------------------------------------------------------------------- paramètres essentiels
 const pfParametresV3Base=PF_VUES.parametres;
