@@ -60,3 +60,15 @@ def test_affectation_moins_charges_et_a_pourvoir():
     assert postes[0]['collaborateur_id'] == 2                    # BC demandé : priorité à la qualification
     assert [p['collaborateur_id'] for p in postes[1:]] == [4, None]   # un seul électricien actif : le second poste reste à pourvoir
     assert E.effectifs(postes)['travaux'] == 3
+
+
+def test_encadrement_proportionne_et_charge_signalee():
+    c = _collabs()
+    fonctions = E.fonctions_disponibles(c, charge={2: 1})
+    assert next(f for f in fonctions if f['fonction'] == 'Conducteur de travaux')['occupes'] == 1
+    texte = E.demande_organisation('Lot 3', '8 mois', [], fonctions, [], 'CCTP du lot : 40 pages')
+    assert "dont 1 déjà sur d'autres affaires" in texte and 'CCTP du lot : 40 pages' in texte
+    roles, _, _, _ = E.verifier_organisation({'roles': [{'fonction': 'Conducteur de travaux', 'nombre': 2},
+                                                        {'fonction': 'Conducteur de travaux', 'nombre': 2, 'sources': ['S1']}]},
+                                             fonctions, [{'texte': 'Deux conducteurs de travaux', 'source': 'RC', 'page': 1}])
+    assert [r['nombre'] for r in roles] == [1, 2]       # sans exigence citée : un seul ; exigé par le DCE : deux

@@ -3939,7 +3939,11 @@ def equipe_proposer(consultation: str, lot: str = '', ia: int = 1):
     safe_id(consultation)
     lot = _lot_propre(lot)
     collabs = _collaborateurs(True)
-    fonctions = equipe.fonctions_disponibles(collabs)
+    with db() as cx:
+        charge = {r['collaborateur_id']: r['n'] for r in cx.execute(
+            'SELECT collaborateur_id, COUNT(*) AS n FROM equipe_postes WHERE confirme=1 AND collaborateur_id IS NOT NULL AND consultation<>? '
+            'GROUP BY collaborateur_id', (consultation,)).fetchall()}
+    fonctions = equipe.fonctions_disponibles(collabs, charge)
     if not fonctions:
         raise HTTPException(409, "Importez d'abord le fichier des collaborateurs de SIE (Paramètres > Collaborateurs).")
     with db() as cx:
@@ -3960,7 +3964,12 @@ def equipe_proposer(consultation: str, lot: str = '', ia: int = 1):
         extraits = analyse_ia.selectionner('equipe', resultat.get('inventaire') or [], lot or None,
                                            lambda rel: lecteur.pages(docs[rel]) if rel in docs else [], resultat.get('questions_reponses') or [],
                                            {str(v['question']): [str(x) for x in v.get('lots') or []] for v in resultat.get('vigilances_qr') or []}, plafond=18000)
-        texte = equipe.demande_organisation(libelle, delai, contraintes, fonctions, extraits)
+        pages_cctp = sum(int(e.get('pages') or 0) for e in resultat.get('inventaire') or []
+                         if e.get('type') == 'CCTP' and (not lot or re.sub(r'^\D+', '', str(e.get('lot') or '')).lstrip('0') == lot.lstrip('0')))
+        semaines = planning.semaines(delai)
+        volume = ', '.join(x for x in (f'CCTP du lot : {pages_cctp} pages' if pages_cctp else '', f'délai : {semaines} semaines' if semaines else '',
+                                       f"{sum(1 for c in contraintes if c.startswith('Site occupé'))} mention(s) de site occupé" if contraintes else '') if x)
+        texte = equipe.demande_organisation(libelle, delai, contraintes, fonctions, extraits, volume)
         try:
             r = fournisseur.generer(equipe.SYSTEME, texte)
             roles, exig, manq, ctrl = equipe.verifier_organisation(equipe.parse_json(r['texte']), fonctions, extraits)
@@ -3979,10 +3988,6 @@ def equipe_proposer(consultation: str, lot: str = '', ia: int = 1):
             roles = equipe.organisation_regles(fonctions, libelle, contraintes)
     else:
         roles = equipe.organisation_regles(fonctions, libelle, contraintes)
-    with db() as cx:
-        charge = {r['collaborateur_id']: r['n'] for r in cx.execute(
-            'SELECT collaborateur_id, COUNT(*) AS n FROM equipe_postes WHERE confirme=1 AND collaborateur_id IS NOT NULL AND consultation<>? '
-            'GROUP BY collaborateur_id', (consultation,)).fetchall()}
     postes = equipe.affecter(roles, collabs, charge)
     ts = timestamp()
     with LOCK, db() as cx:

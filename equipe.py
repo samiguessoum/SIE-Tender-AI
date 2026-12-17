@@ -134,34 +134,39 @@ def modele_excel() -> bytes:
 # --------------------------------------------------------------------------- organisation proposée
 
 
-def fonctions_disponibles(collaborateurs: list[dict]) -> list[dict]:
-    """Fonctions présentes chez SIE (sans aucun nom), avec leur nombre et les habilitations rencontrées."""
-    par = {}
+def fonctions_disponibles(collaborateurs: list[dict], charge: dict | None = None) -> list[dict]:
+    """Fonctions présentes chez SIE (sans aucun nom) : nombre, nombre déjà affecté à d'autres affaires, habilitations."""
+    par, charge = {}, charge or {}
     for c in collaborateurs:
         if not c.get('actif') or not c.get('fonction'):
             continue
         f = c['fonction'].strip()
-        e = par.setdefault(sans_accents(f), {'fonction': f, 'nombre': 0, 'habilitations': set()})
+        e = par.setdefault(sans_accents(f), {'fonction': f, 'nombre': 0, 'occupes': 0, 'habilitations': set()})
         e['nombre'] += 1
+        e['occupes'] += 1 if charge.get(c.get('id')) else 0
         e['habilitations'] |= set(re.findall(r'\b[A-Z0-9]{1,4}V?\b', c.get('habilitations') or ''))
-    return [{'fonction': e['fonction'], 'nombre': e['nombre'], 'habilitations': sorted(e['habilitations'])[:12]} for e in par.values()]
+    return [{'fonction': e['fonction'], 'nombre': e['nombre'], 'occupes': e['occupes'], 'habilitations': sorted(e['habilitations'])[:12]}
+            for e in par.values()]
 
 
 SYSTEME = """Tu es conducteur de travaux senior chez SIE, entreprise d'électricité (courants forts, courants faibles, sécurité incendie) qui répond à des marchés publics.
 Tu proposes l'organisation de l'équipe projet d'une affaire. Règles impératives :
 1. Les fonctions proposées sont UNIQUEMENT prises dans la liste des fonctions disponibles chez SIE fournie (copie leur libellé exact). Si une exigence du DCE demande une fonction absente de cette liste, signale-la dans "manques".
-2. Le nombre de personnes par fonction ne dépasse jamais le nombre disponible chez SIE.
+2. Dimensionne au plus juste, comme pour une vraie affaire : SIE mène plusieurs chantiers à la fois. Encadrement : une personne par fonction utile, sauf exigence chiffrée du DCE (cite-la). Équipes de chantier : selon le volume et le délai du lot, jamais toutes les personnes disponibles par défaut. N'ajoute une fonction que si le lot en a besoin.
+2 bis. Le nombre par fonction ne dépasse jamais le nombre disponible ; préfère les personnes libres (non déjà affectées ailleurs).
 3. Une exigence tirée du DCE cite l'extrait [Sn]. Une proposition qui relève de ta pratique (non exigée) l'indique dans "justification".
 4. Tu n'inventes aucun nom de personne, aucune référence, aucun engagement chiffré absent des extraits.
 Réponds en français, uniquement en JSON."""
 
 
-def demande_organisation(lot_libelle: str, delai: str, contraintes: list[str], fonctions: list[dict], extraits: list[dict]) -> str:
+def demande_organisation(lot_libelle: str, delai: str, contraintes: list[str], fonctions: list[dict], extraits: list[dict], volume: str = '') -> str:
     blocs = '\n\n'.join(f"[S{i}] {e['source'].rsplit('/', 1)[-1]} — page {e['page']}\n{e['texte']}" for i, e in enumerate(extraits, 1))
-    f = '\n'.join(f"- {x['fonction']} (disponibles : {x['nombre']}{'; habilitations : ' + ', '.join(x['habilitations']) if x['habilitations'] else ''})" for x in fonctions)
+    f = '\n'.join(f"- {x['fonction']} (disponibles : {x['nombre']}" + (f", dont {x['occupes']} déjà sur d'autres affaires" if x.get('occupes') else '')
+                  + (f"; habilitations : {', '.join(x['habilitations'])}" if x['habilitations'] else '') + ')' for x in fonctions)
     c = '\n'.join(f'- {x}' for x in contraintes[:12]) or '- aucune relevée'
     return f"""Affaire : {lot_libelle or 'marché non alloti'}
 Délai d'exécution : {delai or 'non trouvé dans le DCE'}
+Volume du lot : {volume or 'non estimé'}
 Contraintes relevées dans le DCE :
 {c}
 
@@ -206,6 +211,8 @@ def verifier_organisation(donnees: dict, fonctions: list[dict], extraits: list[d
             n = max(1, min(int(r.get('nombre') or 1), f['nombre']))
         except (TypeError, ValueError):
             n = 1
+        if niveau(f['fonction']) <= 3 and n > 1 and not _cite(r, extraits):
+            n = 1               # encadrement : une personne par fonction, sauf exigence du DCE citée
         phases = [p for p in (r.get('phases') or []) if p in dict(PHASES)] or ['travaux']
         roles.append({'fonction': f['fonction'], 'nombre': n, 'phases': phases,
                       'responsabilites': str(r.get('responsabilites') or '')[:300],
