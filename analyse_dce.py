@@ -105,12 +105,20 @@ TYPES = {
     'NOTICE': (14, 'Notices et notes techniques'),
     'AUTRE': (15, 'Autre pièce'),
     'IGNORE': (30, 'Fichier technique (ignoré)'),
+    'REPONSE_SIE': (31, "Dossier de réponse de l'entreprise (écarté : jamais lu ni envoyé à l'IA)"),
     'PLAN': (20, 'Plan / visuel'),
     'ARCHIVE': (21, 'Archive ZIP'),
 }
 
 TEXTE_LISIBLE = {'.pdf', '.docx', '.doc', '.rtf', '.xlsx', '.xlsm', '.xls', '.txt', '.md', '.csv'}
-NON_LUS = {'PLAN', 'ARCHIVE', 'DIAGNOSTIC', 'FORMULAIRE', 'RC_ANNEXE', 'IGNORE'}
+NON_LUS = {'PLAN', 'ARCHIVE', 'DIAGNOSTIC', 'FORMULAIRE', 'RC_ANNEXE', 'IGNORE', 'REPONSE_SIE'}
+# Pièces de la réponse de l'entreprise glissées avec le DCE (candidature, offre, pièces financières) : confidentielles.
+# Elles ne sont ni lues par l'analyse ni envoyées à l'IA ; elles restent visibles et peuvent être reclassées à la main.
+DOSSIER_REPONSE = re.compile(r"(?:^|/)(?:\d+[ ._-]*)?(?:dossier de reponse|dossier reponse|reponses?(?: entreprise| sie)?|depot sie|offre sie|candidature sie)(?:/|$)")
+# « Offre » ou « Candidature » seuls peuvent être des dossiers de l'acheteur (modèles vierges d'AE, DC1…) : on n'écarte
+# alors que les pièces propres à l'entreprise (signées, financières, au nom de SIE)
+DOSSIER_AMBIGU = re.compile(r"(?:^|/)(?:\d+[ ._-]*)?(?:candidature|offre(?: technique| financiere)?)(?:/|$)")
+PIECE_ENTREPRISE = re.compile(r"\brib\b|kbis|liasse fis|\bbilan\b(?! carbone)|urssaf|regularite fiscale|attestation d.assurance|probtp|cibtp|\bsigne(?:e)?\b|salaries? etrangers?|chiffre d.affaires? 20\d\d|declaration d.effectifs?")
 
 
 def detecter_lot(chemin: str) -> str | None:
@@ -134,6 +142,10 @@ def classer(chemin: str) -> str:
     p = sans_accents(chemin).lower().replace('_', ' ')
     nom = p.rsplit('/', 1)[-1]
     ext = '.' + nom.rsplit('.', 1)[-1] if '.' in nom else ''
+    dossier = p.rsplit('/', 1)[0] if '/' in p else ''
+    if DOSSIER_REPONSE.search(dossier) or (PIECE_ENTREPRISE.search(nom) and (DOSSIER_AMBIGU.search(dossier) or not re.search(r'\bdce\b', p))) \
+            or re.search(r'\brib\b|kbis|liasse fis|\bbilan\b(?! carbone)|salaries? etrangers?', nom):
+        return 'REPONSE_SIE'
     if ext == '.zip':
         return 'ARCHIVE'
     # Fichiers de travail des logiciels (AutoCAD, Windows, macOS, Office) : aucune valeur pour la réponse
@@ -584,6 +596,13 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
             scans.append(d['relpath'])
         corpus.ajouter(d['relpath'], e['type'], e['lot'], pages)
 
+    ecartes = [e['relpath'] for e in inventaire if e['type'] == 'REPONSE_SIE']
+    if ecartes:
+        alertes.append({'categorie': 'Lecture', 'priorite': 'haute',
+                        'titre': f"{len(ecartes)} fichier(s) de réponse de l'entreprise écarté(s) du DCE",
+                        'detail': "Candidature, offre ou pièces financières importées avec le DCE (ex. " + ', '.join(x.rsplit('/', 1)[-1] for x in ecartes[:3])
+                                  + "). Elles ne sont ni lues ni envoyées à l'IA. Les retirer de la consultation si elles ne doivent pas être sur ce serveur.",
+                        'source': ecartes[0], 'page': None})
     if scans:
         noms = [s_.rsplit('/', 1)[-1] for s_ in scans]
         alertes.append({'categorie': 'Lecture', 'priorite': 'moyenne',

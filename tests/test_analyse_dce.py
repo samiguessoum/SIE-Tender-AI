@@ -498,3 +498,14 @@ def test_analyse_croisee_interfaces_rse_contraintes(tmp_path):
     assert any(x['theme'] == 'Insertion sociale' for x in r['rse'])
     assert any(a['categorie'] == 'RSE / insertion' and a['priorite'] == 'haute' for a in r['alertes'])
     assert {'Site occupé', 'Horaires et accès'} <= {x['theme'] for x in r['contraintes']}
+
+
+def test_dossier_de_reponse_de_l_entreprise_ecarte():
+    # Le dossier de réponse de SIE glissé avec le DCE (offre, candidature, pièces financières) n'est ni lu ni envoyé à l'IA
+    for chemin in ('X/Dossier de réponse/Offre/04-01 - Cadre de reponse technique SIE.pdf', 'X/Dossier de réponse/Candidature/1-Formulaire DC1.pdf',
+                   'Candidature/RIB CA Certifié.pdf', 'Offre/AE lot 3 signé.pdf', 'Réponses/Mémoire.docx', 'Divers/BILAN 31.12.2024.pdf'):
+        assert A.classer(chemin) == 'REPONSE_SIE', chemin
+    for chemin, attendu in (('DCE/Offre/AE.pdf', 'AE'), ('DCE/Candidature/DC1.doc', 'FORMULAIRE'), ('DCE/MX25-132 RC.pdf', 'RC'),
+                            ('DCE/Questions-réponses 06.10.2026.pdf', 'QR'), ('DCE/Bilan carbone.pdf', 'AUTRE')):
+        assert A.classer(chemin) == attendu, chemin
+    assert 'REPONSE_SIE' in A.NON_LUS
