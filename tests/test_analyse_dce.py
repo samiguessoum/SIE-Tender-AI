@@ -509,3 +509,14 @@ def test_dossier_de_reponse_de_l_entreprise_ecarte():
                             ('DCE/Questions-réponses 06.10.2026.pdf', 'QR'), ('DCE/Bilan carbone.pdf', 'AUTRE')):
         assert A.classer(chemin) == attendu, chemin
     assert 'REPONSE_SIE' in A.NON_LUS
+
+
+def test_criteres_sans_doublon_ni_libelle_coupe():
+    sc = [{'code': '1.1', 'libelle': 'Méthodologie', 'poids': 15}, {'code': '1.2', 'libelle': 'Délai (moyens associés)', 'poids': 15}]
+    c = A.nettoyer_criteres([{'code': '1', 'libelle': 'Valeur technique', 'poids': 50, 'sous_criteres': sc + sc},
+                             {'code': '2', 'libelle': 'Prix (critère pondéré à', 'poids': 40, 'sous_criteres': []},
+                             {'code': '1', 'libelle': 'Valeur technique', 'poids': 50, 'sous_criteres': []},
+                             {'code': '3', 'libelle': 'Démarche environnementale (critère pondéré à', 'poids': 10, 'sous_criteres': []}])
+    assert [x['code'] for x in c] == ['1', '2', '3'] and [x['code'] for x in c[0]['sous_criteres']] == ['1.1', '1.2']
+    assert c[1]['libelle'] == 'Prix' and c[2]['libelle'] == 'Démarche environnementale'
+    assert c[0]['sous_criteres'][1]['libelle'] == 'Délai (moyens associés)'

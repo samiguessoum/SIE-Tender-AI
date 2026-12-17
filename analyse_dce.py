@@ -515,6 +515,33 @@ def fusionner_qr(listes: list[list[dict]]) -> list[dict]:
     return out
 
 
+_FIN_COUPEE = re.compile(r"[\s(:,–-]*(?:\(?\s*(?:crit[èe]re|sous[- ]crit[èe]re)?\s*(?:pond[ée]r[ée]e?|not[ée]e?|[ée]valu[ée]e?)\s*(?:[àa]|sur)?\s*\(?)?\s*$", re.I)
+
+
+def _libelle_propre(t) -> str:
+    t = str(t or '').strip()
+    k = t.rfind('(')
+    if k > 0 and ')' not in t[k:]:          # parenthèse ouverte jamais fermée : « Prix (critère pondéré à »
+        t = t[:k]
+    return _FIN_COUPEE.sub('', t).strip(' :(-–') or t
+
+
+def nettoyer_criteres(criteres: list[dict]) -> list[dict]:
+    """Un critère par code (le premier lu), un sous-critère par code ; libellés sans fin coupée
+    (« Prix (critère pondéré à » -> « Prix »). Un même tableau lu deux fois (paragraphes et tableau) ne donne plus de doublons."""
+    out, par_code = [], {}
+    for c in criteres or []:
+        cle = str(c.get('code'))
+        if cle not in par_code:
+            par_code[cle] = {**c, 'libelle': _libelle_propre(c.get('libelle')), 'sous_criteres': []}
+            out.append(par_code[cle])
+        parent = par_code[cle]
+        for sc in c.get('sous_criteres') or []:
+            if not any(str(x.get('code')) == str(sc.get('code')) for x in parent['sous_criteres']):
+                parent['sous_criteres'].append({**sc, 'libelle': _libelle_propre(sc.get('libelle'))})
+    return out
+
+
 def lots_cites(texte: str) -> list[str]:
     s = sans_accents(texte).lower()
     lots = set()
@@ -1067,6 +1094,7 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
                     break
             if criteres:
                 break
+    criteres = nettoyer_criteres(criteres)
     fiche['criteres'] = {'valeur': criteres, 'statut': 'extrait' if criteres else 'a_verifier',
                          'source': criteres[0]['source'] if criteres else None, 'page': criteres[0]['page'] if criteres else None}
 

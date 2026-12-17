@@ -45,10 +45,14 @@ def cle_trame(libelle: str) -> str:
 def plan_criteres(criteres: list[dict]) -> list[dict]:
     """Une section par point noté (sous-critère s'il y en a), hors prix ; présentation de l'entreprise en tête."""
     sections = [{'titre': TRAME_SIE[0][1], 'cle': 'entreprise', 'critere': '', 'poids': None, 'aide': TRAME_SIE[0][2]}]
+    vus = set()
     for c in criteres or []:
+        if str(c.get('code')) in vus:          # analyse ancienne : un critère lu deux fois ne donne qu'une section
+            continue
+        vus.add(str(c.get('code')))
         if re.search(r'\bprix\b|offre de prix|financi', c.get('libelle', ''), re.I):
             continue
-        feuilles = c.get('sous_criteres') or [c]
+        feuilles = list({str(x.get('code')): x for x in reversed(c.get('sous_criteres') or [c])}.values())[::-1]
         for s in feuilles:
             k = cle_trame(s['libelle'])
             sections.append({'titre': s['libelle'].rstrip(' :.'), 'cle': k, 'critere': s['code'],
