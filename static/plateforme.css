@@ -352,3 +352,14 @@ tr.pf-incomplet .pf-des div{color:#3d4a60}
 .pf-q textarea{width:100%;resize:vertical;font:inherit}
 .pf-q-opts{font-size:13px;color:var(--muted)}.pf-q-opts label{display:flex;align-items:center;gap:6px}
 .pf-q-rep{background:#f4f9f6;border-radius:8px;padding:8px 10px}
+/* V3 : équipe projet */
+.pf-org{display:flex;flex-direction:column;align-items:center;gap:0}
+.pf-org-n{display:flex;flex-wrap:wrap;justify-content:center;gap:10px}
+.pf-org-lien{width:2px;height:16px;background:var(--line)}
+.pf-org-c{min-width:170px;border:1px solid var(--line);border-radius:10px;padding:8px 12px;background:#fff;display:flex;flex-direction:column;position:relative}
+.pf-org-c span{font-size:12px;color:var(--muted)}.pf-org-c.ok{border-color:#58b27e;background:#f4fbf7}.pf-org-c.vide{border-style:dashed;border-color:#e0a030;background:#fffaf0}
+.pf-org-c i{position:absolute;top:6px;right:8px;color:#2e8b57;font-style:normal}
+.pf-eq-ph label{display:inline-flex;align-items:center;gap:3px;margin-right:6px;font-size:12px}
+tr.pf-off td{opacity:.5}
+.pf-eq-t{table-layout:fixed;width:100%}.pf-eq-t th:nth-child(1){width:24%}.pf-eq-t th:nth-child(2){width:22%}.pf-eq-t th:nth-child(3){width:110px}.pf-eq-t th:nth-child(5){width:150px}
+.pf-eq-t select{width:100%}.pf-eq-ph label{display:flex;margin:2px 0}.pf-eq-t td:last-child{text-align:right}

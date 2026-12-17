@@ -25,7 +25,7 @@ pfEtats=function(id){
  const v3=pfV3[id]||{};
  return {...e,
   lots:pfPerimetreOk(id)?'fait':((f.lots||[]).length?'encours':'afaire'),
-  questions:pfEtatQuestions(id),rag:v3.rag||'afaire',equipe:v3.equipe||'afaire'};
+  questions:pfEtatQuestions(id),rag:v3.rag||'afaire',equipe:pfEtatEquipe(id)};
 };
 pfProchaine=function(id){const e=pfEtats(id);return PF_ETAPES.find(([k])=>e[k]!=='fait')||null};
 
@@ -125,8 +125,6 @@ function pfEtapeAVenir(titre,desc,points){
 }
 const pfRagV3=()=>pfEtapeAVenir('Affaires similaires','Les affaires passées de SIE les plus proches de cette consultation, trouvées dans les archives par le moteur de l’équipe 1.',
  ['Recherche par nature des travaux, lots, typologie, contraintes, phasage et délais','Pour chaque affaire : similitudes, documents exploitables et justification','Sélection ou rejet des références par SIE']);
-const pfEquipeV3=()=>pfEtapeAVenir('Équipe projet','Une équipe nominative dimensionnée pour l’affaire, à partir des collaborateurs réels de SIE.',
- ['Organigramme nominatif, fonctions, responsabilités et effectifs par phase et par lot','Uniquement des collaborateurs et des CV réels, importés depuis le fichier tenu par SIE','Affectations confirmées et modifiables par SIE, puis reprises dans le planning et le mémoire']);
 
 
 // ---------------------------------------------------------------------------------------------- étape 1 : consultation créée par l'import du DCE (F0) et additifs (F1)
@@ -442,8 +440,101 @@ function pfParametresV3(){
  return pfParametresV3Base().replace(/Référentiels partagés par toutes les consultations[^<]*/,'Comptes, équipe SIE, identité de l’entreprise, système et sauvegardes.').replace(/<button class="[^"]*" onclick="pfParamOnglet='(suppliers|visitors|regles)'[^>]*>[\s\S]*?<\/button>/g,'');
 }
 
+
+// ---------------------------------------------------------------------------------------------- étape 6 : équipe projet (F6)
+// Collaborateurs réels importés du fichier Excel de SIE ; organisation proposée par l'IA à partir des exigences du DCE et des
+// seules FONCTIONS disponibles (aucun nom envoyé) ; affectation nominative sur le serveur ; confirmation par SIE.
+const pfCol={liste:null,fonctions:[],occ:''};const pfEq={donnees:{},lot:{},occ:''};
+const PF_PHASES=[['preparation','Préparation'],['travaux','Travaux'],['reception','OPR et réception']];
+function pfEtatEquipe(id){
+ const loc=Object.entries(pfEq.donnees).filter(([k])=>k.startsWith(id+'|')).map(([,d])=>d).filter(d=>d&&d.postes);
+ if(loc.length){const p=loc.flatMap(d=>d.postes);return !p.length?'afaire':p.every(x=>x.confirme&&x.collaborateur_id)?'fait':'encours'}
+ const r=((typeof pfAnaResume!=='undefined'&&pfAnaResume)||{})[id];if(!r||!r.equipe||!r.equipe.postes)return 'afaire';
+ return r.equipe.confirmes>=r.equipe.postes?'fait':'encours';
+}
+async function pfColCharger(force){if(pfCol.liste&&!force)return;pfCol.liste=pfCol.liste||[];try{const r=await sieJson('/api/collaborateurs');pfCol.liste=r.collaborateurs;pfCol.fonctions=r.fonctions}catch(e){}render()}
+async function pfColImporter(input){
+ const f=input.files&&input.files[0];if(!f)return;pfCol.occ='import';render();
+ try{const form=new FormData();form.append('file',f,f.name);const r=await sieJson('/api/collaborateurs/import',{method:'POST',body:form});
+  pfCol.liste=r.collaborateurs;pfCol.fonctions=r.fonctions;
+  toast(`${r.lus} collaborateur(s) lu(s) : ${r.ajoutes} ajouté(s), ${r.mis_a_jour} mis à jour.`);
+  const msg=[...(r.remarques||[]),...(r.absents&&r.absents.length?[`${r.absents.length} collaborateur(s) déjà connu(s) absent(s) du fichier, conservé(s) : ${r.absents.join(', ')}. Passez-les en inactif s’ils ont quitté SIE.`]:[])];
+  if(msg.length)alert(msg.join('\n'));Object.keys(pfEq.donnees).forEach(k=>delete pfEq.donnees[k]);
+ }catch(e){alert('Import impossible : '+e.message)}finally{pfCol.occ='';input.value='';render()}
+}
+async function pfColMaj(cid,champs){try{const r=await sieJson('/api/collaborateurs/'+cid,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(champs)});pfCol.liste=r.collaborateurs;pfCol.fonctions=r.fonctions;render()}catch(e){alert(e.message)}}
+function pfColCarte(replie){
+ pfColCharger();const L=pfCol.liste||[],act=L.filter(c=>c.actif);
+ const imp=`<label class="btn ${L.length?'':'primary'} sm" style="cursor:pointer">${pfCol.occ==='import'?'<span class="pf-spin"></span> Import…':'⇧ Importer le fichier Excel'}<input type="file" accept=".xlsx,.xlsm,.csv" style="display:none" onchange="pfColImporter(this)"></label><a class="btn sm ghost" href="/api/collaborateurs/modele.xlsx">↓ Modèle</a>`;
+ const table=L.length?`<div class="table-wrap"><table class="pf-table"><thead><tr><th>Collaborateur</th><th>Fonction</th><th>Habilitations</th><th>Expérience</th><th>Actif</th></tr></thead><tbody>${L.map(c=>`<tr class="${c.actif?'':'pf-off'}"><td><b>${esc(c.prenom)} ${esc(c.nom)}</b>${c.matricule?`<div class="pf-sub">${esc(c.matricule)}</div>`:''}</td><td>${esc(c.fonction)||'<span class="badge amber">Fonction absente</span>'}</td><td class="small">${esc(c.habilitations)}</td><td class="small">${c.experience?esc(c.experience)+' ans':''}</td><td><input type="checkbox" ${c.actif?'checked':''} onchange="pfColMaj(${c.id},{actif:this.checked})"></td></tr>`).join('')}</tbody></table></div>`:pfVide('Aucun collaborateur. Importez le fichier Excel tenu par SIE (colonnes reconnues : Nom, Prénom ou « Nom et prénom », Fonction, Habilitations, Qualifications, Expérience, Spécialités, Références, Actif).');
+ const corps=`<div class="card-body">${L.length?`<div class="pf-sub" style="margin-bottom:8px">${act.length} actif(s) sur ${L.length} · ${pfCol.fonctions.length} fonction(s) : ${esc(pfCol.fonctions.map(f=>f.fonction+' ('+f.nombre+')').join(', '))}</div>`:''}</div>${table}`;
+ if(replie)return `<details class="pf-fold"><summary>Collaborateurs SIE (${act.length} actifs) — fichier Excel de SIE</summary>${pfCarte('Collaborateurs SIE','L’équipe projet n’affecte que ces personnes. Réimporter le fichier met à jour les fiches sans rien supprimer.',imp,corps)}</details>`;
+ return pfCarte('Collaborateurs SIE','Importés du fichier Excel tenu par SIE. L’équipe projet n’affecte que ces personnes ; réimporter le fichier met à jour les fiches sans rien supprimer.',imp,corps);
+}
+const pfEqCle=(id,lot)=>id+'|'+lot;
+function pfEqCharger(id,lot,force){const k=pfEqCle(id,lot);if(pfEq.donnees[k]&&!force)return;pfEq.donnees[k]=pfEq.donnees[k]||{chargement:true};
+ sieJson('/api/equipe/'+encodeURIComponent(id)+'?lot='+encodeURIComponent(lot)).then(r=>{pfEq.donnees[k]=r;if(state.view==='equipe')render()}).catch(e=>{pfEq.donnees[k]={erreur:e.message};render()})}
+async function pfEqAppel(lot,url,opts,msg){const id=sieCurrentId();try{pfEq.donnees[pfEqCle(id,lot)]=await sieJson('/api/equipe/'+encodeURIComponent(id)+url,opts);if(msg)toast(msg);if(typeof pfAnaResumeRecharger==='function')pfAnaResumeRecharger()}catch(e){alert(e.message)}pfEq.occ='';render()}
+const pfEqJson=(m,b)=>({method:m,headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
+function pfEqProposer(lot,ia){const d=pfEq.donnees[pfEqCle(sieCurrentId(),lot)]||{};if((d.postes||[]).some(p=>!p.confirme)&&!confirm('Remplacer les propositions non confirmées ? Les postes confirmés sont conservés.'))return;
+ pfEq.occ='proposer';render();pfEqAppel(lot,'/proposer?lot='+encodeURIComponent(lot)+'&ia='+(ia?1:0),{method:'POST'},'Équipe proposée : vérifiez chaque affectation, puis confirmez.')}
+function pfEqPoste(lot,pid,champs,msg){pfEqAppel(lot,'/postes/'+pid,pfEqJson('PUT',champs),msg)}
+function pfEqPhase(lot,pid,ph,on){const p=(pfEq.donnees[pfEqCle(sieCurrentId(),lot)].postes||[]).find(x=>x.id===pid);if(!p)return;const s=new Set(p.phases||[]);on?s.add(ph):s.delete(ph);pfEqPoste(lot,p.id,{phases:PF_PHASES.map(x=>x[0]).filter(x=>s.has(x))})}
+function pfEqAjouter(lot){const f=prompt('Fonction du poste (ex. Électricien, Chef de chantier) :');if(f&&f.trim())pfEqAppel(lot,'/postes',pfEqJson('POST',{lot,fonction:f.trim()}),'Poste ajouté.')}
+function pfEqNiveau(f){const s=String(f||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/’/g,"'");
+ return /direct|gerant|responsable d'agence|charge d'affaires/.test(s)?1:/conduct|ingenieur travaux|responsable travaux|chef de projet/.test(s)?2:/chef de chantier|chef d'equipe|bureau d'etudes|\bbe\b|dessinat|projeteur|technicien|qse|securit|charge d'etudes/.test(s)?3:4}
+function pfEquipeV3(){
+ const id=sieCurrentId();pfColCharger();
+ const fi=state.fiches[id]||{},lots=fi.nonAlloti?[{c:'',l:'Marché non alloti'}]:pfLotsRetenus(id).map(l=>({c:pfCodeN(l.code||l.numero),l:`${l.numero} — ${l.intitule||''}`}));
+ const tete=pfTete('Équipe projet','Équipe nominative de l’affaire : l’organisation part des exigences du DCE, les personnes viennent du fichier des collaborateurs de SIE. Rien n’est inventé : un rôle sans collaborateur correspondant reste « à pourvoir ».');
+ if(!lots.length)return tete+pfCarte('Lots à sélectionner','','',pfVide('Sélectionnez d’abord les lots auxquels SIE répond.',`<button class="btn primary" onclick="go('lots')">Sélection des lots →</button>`));
+ if(pfCol.liste&&!pfCol.liste.length)return tete+pfColCarte(false);
+ if(pfEq.lot[id]===undefined||!lots.some(l=>l.c===pfEq.lot[id]))pfEq.lot[id]=lots[0].c;
+ const lot=pfEq.lot[id];pfEqCharger(id,lot);const d=pfEq.donnees[pfEqCle(id,lot)];
+ const ong=lots.length>1?`<div class="pf-tabs">${lots.map(l=>`<button class="${l.c===lot?'on':''}" onclick="pfEq.lot['${id}']=${pfJs(l.c)};render()">${esc(l.l.length>60?l.l.slice(0,58)+'…':l.l)}</button>`).join('')}</div>`:'';
+ if(!d||d.chargement)return tete+ong+pfCarte('Chargement…','','',pfVide('<span class="pf-spin"></span>'));
+ if(d.erreur)return tete+ong+pfCarte('Indisponible','','',pfVide(esc(d.erreur)));
+ const P=d.postes,C=Object.fromEntries((d.collaborateurs||[]).map(c=>[c.id,c])),ia=(sieIA.statut||{}).configure;
+ const btns=`<button class="btn ${P.length?'':'primary'}" ${pfEq.occ?'disabled':''} onclick="pfEqProposer(${pfJs(lot)},true)">${pfEq.occ==='proposer'?'<span class="pf-spin"></span> Réflexion en cours…':P.length?'↻ Nouvelle proposition':'✦ Proposer l’équipe'+(ia?' (IA)':'')}</button>`+(P.length?`<button class="btn" onclick="pfEqAjouter(${pfJs(lot)})">＋ Poste</button>`:'');
+ if(!P.length)return tete+ong+pfCarte('Organisation de l’équipe','L’IA lit dans le RC, le cadre de réponse, le CCAP et le CCTP ce qui est exigé (encadrement, qualifications, présence sur site), puis propose une organisation avec les seules fonctions présentes chez SIE. Les noms sont affectés ensuite, sur le serveur SIE, parmi vos collaborateurs.'+(ia?'':' <b>IA non configurée : une organisation type est proposée.</b>'),'',pfVide('Aucune équipe pour ce lot.',btns))+pfColCarte(true);
+ const pourvus=P.filter(p=>p.collaborateur_id).length,conf=P.filter(p=>p.confirme&&p.collaborateur_id).length,e=d.effectifs;
+ const kpis=`<div class="pf-kpis small4"><div class="pf-kpi"><span>Postes</span><b>${P.length}</b><small>${pourvus} pourvu(s)</small></div><div class="pf-kpi ${P.length-pourvus?'warn':''}"><span>À pourvoir</span><b>${P.length-pourvus}</b><small>aucun collaborateur disponible</small></div><div class="pf-kpi ${conf<pourvus?'warn':''}"><span>Confirmés</span><b>${conf}</b><small>sur ${pourvus} affectation(s)</small></div><div class="pf-kpi"><span>Effectif par phase</span><b>${e.preparation} · ${e.travaux} · ${e.reception}</b><small>préparation · travaux · réception</small></div></div>`;
+ const niveaux=[1,2,3,4].map(n=>P.filter(p=>pfEqNiveau(p.fonction)===n)).filter(x=>x.length);
+ const org=pfCarte('Organigramme','Repris dans le planning (responsables des tâches) et dans le mémoire technique (moyens humains).','',`<div class="card-body pf-org">${niveaux.map(r=>`<div class="pf-org-n">${r.map(p=>{const c=C[p.collaborateur_id];return `<div class="pf-org-c ${c?(p.confirme?'ok':''):'vide'}"><span>${esc(p.fonction)}</span><b>${c?esc(c.prenom+' '+c.nom):'À pourvoir'}</b>${p.confirme&&c?'<i>✓</i>':''}</div>`}).join('')}</div>`).join('<div class="pf-org-lien"></div>')}</div>`);
+ const options=p=>{const meme=(d.collaborateurs||[]).filter(c=>c.actif&&pfEqNiveau(c.fonction)===pfEqNiveau(p.fonction)&&c.fonction===p.fonction),autres=(d.collaborateurs||[]).filter(c=>c.actif&&!meme.includes(c));
+  const pris=new Set(P.filter(x=>x.id!==p.id&&x.collaborateur_id).map(x=>x.collaborateur_id));
+  const o=c=>`<option value="${c.id}" ${c.id===p.collaborateur_id?'selected':''}>${esc(c.prenom+' '+c.nom)}${pris.has(c.id)?' (déjà dans l’équipe)':''}${d.charge[c.id]?` · ${d.charge[c.id]} autre(s) affaire(s)`:''}</option>`;
+  return `<option value="">— À pourvoir —</option>${meme.length?`<optgroup label="${pfAttr(p.fonction)}">${meme.map(o).join('')}</optgroup>`:''}${autres.length?`<optgroup label="Autres fonctions">${autres.map(c=>o(c).replace('</option>',' — '+esc(c.fonction)+'</option>')).join('')}</optgroup>`:''}`};
+ const lignes=P.slice().sort((a,b)=>pfEqNiveau(a.fonction)-pfEqNiveau(b.fonction)||a.ordre-b.ordre).map(p=>{const c=C[p.collaborateur_id];return `<tr class="${p.confirme&&c?'pf-sel':''}">
+  <td><b>${esc(p.fonction)}</b>${p.origine==='manuel'?' <span class="badge gray">Ajouté</span>':''}<div class="pf-sub">${esc(p.responsabilites||'')}</div>${(p.qualifications||[]).length?`<div class="pf-sub">Qualifications : ${esc(p.qualifications.join(', '))}</div>`:''}</td>
+  <td><select class="field sm" onchange="pfEqPoste(${pfJs(lot)},${p.id},{collaborateur_id:this.value?Number(this.value):null,confirme:false})">${options(p)}</select>${c&&c.habilitations?`<div class="pf-sub">${esc(c.habilitations)}${c.experience?' · '+esc(c.experience)+' ans':''}</div>`:''}</td>
+  <td class="nowrap pf-eq-ph">${PF_PHASES.map(([k,l])=>`<label title="${l}"><input type="checkbox" ${(p.phases||[]).includes(k)?'checked':''} onchange="pfEqPhase(${pfJs(lot)},${p.id},'${k}',this.checked)">${({preparation:'Prépa',travaux:'Travaux',reception:'Réception'})[k]}</label>`).join('')}</td>
+  <td class="small">${(p.sources||[]).length?(p.sources.map(s=>sieSrc(s)).join(' ')):''}${p.justification?`<div class="pf-sub">${esc(p.justification)}</div>`:''}</td>
+  <td class="nowrap">${c?`<button class="btn sm ${p.confirme?'ghost':'primary'}" onclick="pfEqPoste(${pfJs(lot)},${p.id},{confirme:${!p.confirme}})">${p.confirme?'✓ Confirmé':'Confirmer'}</button>`:'<span class="badge amber">À pourvoir</span>'}<button class="btn sm ghost pf-ico" title="Supprimer le poste" onclick="if(confirm('Supprimer ce poste ?'))pfEqAppel(${pfJs(lot)},'/postes/${p.id}',{method:'DELETE'})">✕</button></td></tr>`}).join('');
+ const tab=pfCarte('Postes et affectations','Choisissez la personne de chaque poste parmi les collaborateurs SIE (les moins chargés et les plus expérimentés sont proposés d’abord), puis confirmez.',
+  `${btns}<button class="btn sm" ${pourvus>conf?'':'disabled'} onclick="pfEqAppel(${pfJs(lot)},'/confirmer?lot=${encodeURIComponent(lot)}',{method:'POST'},'Affectations confirmées.')">✓ Tout confirmer</button>`,
+  `<div class="table-wrap"><table class="pf-table pf-eq-t"><thead><tr><th>Poste</th><th>Collaborateur</th><th>Phases</th><th>Fondement</th><th></th></tr></thead><tbody>${lignes}</tbody></table></div>`);
+ const a=d.analyse||{};
+ const fond=pfCarte('Exigences du DCE sur les moyens humains',a.mode==='ia'?`Lues par ${esc(a.modele||'l’IA')} dans ${a.extraits||0} extrait(s) du DCE. Seules les fonctions de SIE ont été transmises, aucun nom.`:'Organisation type SIE (sans IA) : vérifiez les exigences dans le RC et le cadre de réponse.','',
+  `<div class="card-body">${a.erreur?`<p class="pf-warn">${esc(a.erreur)}</p>`:''}${(a.exigences||[]).map(x=>`<div class="pf-regle">${esc(x.texte)} ${(x.sources||[]).map(s=>sieSrc(s)).join(' ')}</div>`).join('')||'<p class="small muted">Aucune exigence particulière relevée.</p>'}
+   ${(a.manques||[]).length?`<h4 class="pf-h4">Exigé par le DCE, absent chez SIE</h4>${a.manques.map(x=>`<div class="pf-regle"><span class="badge red">Manque</span> ${esc(x.texte)} ${(x.sources||[]).map(s=>sieSrc(s)).join(' ')}</div>`).join('')}`:''}
+   ${((a.controle||{}).fonctions_ecartees||[]).length?`<p class="pf-note">Fonction(s) proposée(s) par l’IA mais absente(s) du fichier SIE, écartée(s) : ${esc(a.controle.fonctions_ecartees.join(', '))}.</p>`:''}</div>`);
+ return tete+ong+kpis+org+tab+fond+pfColCarte(true);
+}
+// Paramètres : onglet « Collaborateurs »
+const pfParametresV3Col=pfParametresV3;
+pfParametresV3=function(){
+ const col=pfParamOnglet==='collaborateurs';if(col)pfParamOnglet='users';
+ let h=pfParametresV3Col();
+ h=h.replace('<div class="pf-tabs">',`<div class="pf-tabs"><button class="${col?'on':''}" onclick="pfParamOnglet='collaborateurs';render()">Collaborateurs <b class="pf-count-b">${(pfCol.liste||[]).length}</b></button>`);
+ if(!col)return h;
+ pfParamOnglet='collaborateurs';h=h.replace(/<button class="on" onclick="pfParamOnglet='users'/,`<button class="" onclick="pfParamOnglet='users'`);
+ const i=h.indexOf('</div>',h.indexOf('<div class="pf-tabs">'))+6;return h.slice(0,i)+pfColCarte(false);
+};
+
 // ---------------------------------------------------------------------------------------------- branchement
 Object.assign(PF_VUES,{dce:pfDceV3,analyse:pfAnalyseV3,dashboard:pfDashboardV3,lots:pfLots,questions:pfQuestionsV3,rag:pfRagV3,equipe:pfEquipeV3,parametres:pfParametresV3});
+if(typeof sieIA!=='undefined'&&!sieIA.statut)sieJson('/api/ia/statut').then(r=>{sieIA.statut=r}).catch(()=>{});
 const pfRenderV2=render;
 render=function(){if(PF_RETIRES.has(state.view))state.view='dashboard';return pfRenderV2()};
 render();

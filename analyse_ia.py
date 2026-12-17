@@ -110,6 +110,19 @@ Chaque élément est un objet {"texte": "phrase courte et précise", "sources": 
 - jalons : dates ou événements imposés (démarrage, réception partielle, mise en service, commission de sécurité).
 N'écris rien qui ne soit pas dans les extraits ; si une liste n'a rien, laisse-la vide.""",
     },
+    'equipe': {
+        'titre': 'Moyens humains exigés (équipe projet)',
+        'types': ('RC', 'CRT', 'CCAP', 'CCTC', 'CCTP'),
+        'requetes': [
+            "moyens humains encadrement affectés au chantier conducteur de travaux chef de chantier",
+            "qualification habilitation électrique certification QUALIFELEC formation du personnel",
+            "effectif équipe présence permanente sur site interlocuteur unique responsable",
+            "organigramme organisation de l'équipe CV références du personnel",
+            "site occupé phasage coactivité horaires travaux de nuit",
+        ],
+        'k': 4,
+        'consigne': '',
+    },
     'qr_lot': {
         'titre': 'Questions-réponses du lot',
         'types': ('QR',),
@@ -151,7 +164,7 @@ def selectionner(tache: str, inventaire: list[dict], lot: str | None, pages_de, 
     if tache in ('fiche_lot', 'articles_manquants') and lot:
         propres = [e for e in pieces if str(e.get('lot') or '') == lot]
         pieces = propres or [e for e in pieces if not e.get('lot')]
-    elif tache == 'planning' and lot:
+    elif tache in ('planning', 'equipe') and lot:
         pieces = [e for e in pieces if not e.get('lot') or str(e['lot']) == lot]      # pièces communes + pièces du lot
     extraits = []
     for e in pieces:

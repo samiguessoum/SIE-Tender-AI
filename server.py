@@ -31,6 +31,7 @@ from openpyxl.styles import Font, PatternFill, Alignment
 
 import analyse_dce
 import questions_moa
+import equipe
 import dpgf_acheteur
 import controle_final
 import redaction_ia
@@ -183,6 +184,19 @@ def setup():
                    'origine TEXT NOT NULL DEFAULT \'auto\', modifie INTEGER NOT NULL DEFAULT 0, ordre INTEGER NOT NULL DEFAULT 0, '
                    'created TEXT NOT NULL, updated TEXT NOT NULL)')
         cx.execute('CREATE INDEX IF NOT EXISTS questions_moa_consultation ON questions_moa(consultation, ordre, id)')
+        # Collaborateurs de SIE (import du fichier Excel tenu par SIE) et équipe projet nominative par consultation et par lot
+        cx.execute('CREATE TABLE IF NOT EXISTS collaborateurs (id INTEGER PRIMARY KEY AUTOINCREMENT, matricule TEXT NOT NULL DEFAULT \'\', '
+                   'nom TEXT NOT NULL, prenom TEXT NOT NULL DEFAULT \'\', fonction TEXT NOT NULL DEFAULT \'\', habilitations TEXT NOT NULL DEFAULT \'\', '
+                   'qualifications TEXT NOT NULL DEFAULT \'\', experience TEXT NOT NULL DEFAULT \'\', specialites TEXT NOT NULL DEFAULT \'\', '
+                   'references_chantiers TEXT NOT NULL DEFAULT \'\', telephone TEXT NOT NULL DEFAULT \'\', email TEXT NOT NULL DEFAULT \'\', '
+                   'actif INTEGER NOT NULL DEFAULT 1, updated TEXT NOT NULL)')
+        cx.execute('CREATE TABLE IF NOT EXISTS equipe_postes (id INTEGER PRIMARY KEY AUTOINCREMENT, consultation TEXT NOT NULL, lot TEXT NOT NULL DEFAULT \'\', '
+                   'ordre INTEGER NOT NULL DEFAULT 0, fonction TEXT NOT NULL, phases TEXT NOT NULL DEFAULT \'[]\', responsabilites TEXT NOT NULL DEFAULT \'\', '
+                   'qualifications TEXT NOT NULL DEFAULT \'[]\', justification TEXT NOT NULL DEFAULT \'\', sources TEXT NOT NULL DEFAULT \'[]\', '
+                   'collaborateur_id INTEGER, confirme INTEGER NOT NULL DEFAULT 0, origine TEXT NOT NULL DEFAULT \'auto\', updated TEXT NOT NULL)')
+        cx.execute('CREATE INDEX IF NOT EXISTS equipe_postes_lot ON equipe_postes(consultation, lot, ordre)')
+        cx.execute('CREATE TABLE IF NOT EXISTS equipe_analyses (consultation TEXT NOT NULL, lot TEXT NOT NULL DEFAULT \'\', resultat TEXT NOT NULL, '
+                   'updated TEXT NOT NULL, PRIMARY KEY (consultation, lot))')
         # Brouillons produits par l'IA (historique ; le mémoire n'est modifié que sur action de l'utilisateur)
         cx.execute('CREATE TABLE IF NOT EXISTS ia_redactions (id INTEGER PRIMARY KEY AUTOINCREMENT, consultation TEXT NOT NULL, '
                    'critere TEXT NOT NULL, lot TEXT NOT NULL DEFAULT \'\', texte TEXT NOT NULL, resultat TEXT NOT NULL, '
@@ -1413,7 +1427,9 @@ def analyses_resume():
     # (valeurs corrigées à la main comprises), sans charger toute l'analyse.
     with db() as cx:
         rows = cx.execute('SELECT consultation, created, resultat FROM analyses WHERE id IN (SELECT MAX(id) FROM analyses GROUP BY consultation)').fetchall()
-        qs = {}
+        qs, eq = {}, {}
+        for q in cx.execute('SELECT consultation, COUNT(*) AS n, SUM(confirme) AS c FROM equipe_postes GROUP BY consultation').fetchall():
+            eq[q['consultation']] = {'postes': q['n'], 'confirmes': int(q['c'] or 0)}
         for q in cx.execute('SELECT consultation, statut FROM questions_moa').fetchall():
             e = qs.setdefault(q['consultation'], {'total': 0, 'a_traiter': 0, 'a_transmettre': 0})
             if q['statut'] != 'Écartée':
@@ -1431,7 +1447,8 @@ def analyses_resume():
             'objet': f['objet']['valeur'] if ok('objet') else None,
             'reference': f['reference']['valeur'] if ok('reference') else None,
             'a_actualiser': len(_dce_apres(r['consultation'], r['created'])),
-            'questions': qs.get(r['consultation'], {'total': 0, 'a_traiter': 0, 'a_transmettre': 0})}
+            'questions': qs.get(r['consultation'], {'total': 0, 'a_traiter': 0, 'a_transmettre': 0}),
+            'equipe': eq.get(r['consultation'], {'postes': 0, 'confirmes': 0})}
     return {'consultations': sortie}
 
 
@@ -1679,7 +1696,7 @@ async def parametres_import(file: UploadFile = File(...)):
 # pas partie : il est conservé). Les lignes de demandes et de devis suivent leur demande / leur devis.
 TABLES_CONSULTATION = ('documents', 'analyses', 'alertes', 'dpgf_saisies', 'controle_derogations', 'champs_valides',
                        'ia_analyses', 'articles', 'chiffrage_dossiers', 'demandes_prix', 'devis', 'plannings',
-                       'planning_taches', 'memoires', 'memoire_sections', 'pieces_corrections', 'ia_redactions', 'questions_moa')
+                       'planning_taches', 'memoires', 'memoire_sections', 'pieces_corrections', 'ia_redactions', 'questions_moa', 'equipe_postes', 'equipe_analyses')
 # Espace réservé de la bibliothèque des mémoires de SIE (fichiers sans consultation propre) : jamais une donnée orpheline
 ESPACES_RESERVES = {'ARCHIVES-SIE'}
 TABLES_LOT = {'articles': 'articles chiffrés', 'demandes_prix': 'demandes de prix', 'devis': 'devis',
@@ -3676,4 +3693,256 @@ def questions_export(consultation: str, tout: int = 0):
     nom = f"Questions {resume.get('reference') or consultation}.docx"
     return Response(flux.getvalue(), media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
                     headers={'Content-Disposition': "attachment; filename*=utf-8''" + quote(nom)})
+
+
+# --------------------------------------------------------------------------------------------- équipe projet (V3, F6)
+_COLLAB = ('matricule', 'nom', 'prenom', 'fonction', 'habilitations', 'qualifications', 'experience', 'specialites',
+           'references_chantiers', 'telephone', 'email', 'actif')
+
+
+def _collaborateurs(actifs=False):
+    with db() as cx:
+        rows = cx.execute('SELECT * FROM collaborateurs' + (' WHERE actif=1' if actifs else '') + ' ORDER BY nom, prenom').fetchall()
+    return [dict(r) for r in rows]
+
+
+@app.get('/api/collaborateurs')
+def collaborateurs_lire():
+    return {'collaborateurs': _collaborateurs(), 'fonctions': equipe.fonctions_disponibles(_collaborateurs(True))}
+
+
+@app.get('/api/collaborateurs/modele.xlsx')
+def collaborateurs_modele():
+    return Response(equipe.modele_excel(), media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                    headers={'Content-Disposition': "attachment; filename*=utf-8''" + quote('Modèle collaborateurs SIE.xlsx')})
+
+
+def importer_collaborateurs(liste: list[dict]) -> dict:
+    # Fusion : un collaborateur déjà connu (même matricule, sinon même nom et prénom) est mis à jour ; les autres sont
+    # ajoutés ; ceux absents du fichier ne sont pas supprimés (ils peuvent être affectés à une affaire) mais signalés.
+    ts, ajoutes, maj = timestamp(), 0, 0
+    with LOCK, db() as cx:
+        existants = [dict(r) for r in cx.execute('SELECT * FROM collaborateurs').fetchall()]
+        vus = set()
+        for c in liste:
+            c = {**c, 'references_chantiers': c.get('references', c.get('references_chantiers', ''))}
+            cle = lambda x: (x.get('matricule') or '').strip().lower() or (equipe.sans_accents(x.get('nom')), equipe.sans_accents(x.get('prenom')))
+            e = next((x for x in existants if cle(x) == cle(c)), None)
+            vals = [str(c.get(k) if c.get(k) is not None else '')[:500] if k != 'actif' else int(c.get('actif', 1)) for k in _COLLAB]
+            if e:
+                cx.execute(f"UPDATE collaborateurs SET {', '.join(k + '=?' for k in _COLLAB)}, updated=? WHERE id=?", (*vals, ts, e['id']))
+                vus.add(e['id'])
+                maj += 1
+            else:
+                cx.execute(f"INSERT INTO collaborateurs({', '.join(_COLLAB)}, updated) VALUES ({', '.join('?' * len(_COLLAB))}, ?)", (*vals, ts))
+                ajoutes += 1
+        absents = [f"{x['prenom']} {x['nom']}".strip() for x in existants if x['id'] not in vus and x['actif']]
+    journaliser('', 'collaborateurs_import', {'ajoutes': ajoutes, 'mis_a_jour': maj, 'absents_du_fichier': len(absents)})
+    return {'ajoutes': ajoutes, 'mis_a_jour': maj, 'absents': absents[:30]}
+
+
+@app.post('/api/collaborateurs/import')
+async def collaborateurs_import(file: UploadFile = File(...)):
+    contenu = await file.read()
+    if len(contenu) > 10 * 1024 * 1024:
+        raise HTTPException(400, 'Fichier trop volumineux')
+    try:
+        liste, remarques = equipe.lire_excel(contenu)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    if not liste:
+        raise HTTPException(400, 'Aucun collaborateur lu dans le fichier')
+    r = importer_collaborateurs(liste)
+    return {**collaborateurs_lire(), **r, 'lus': len(liste), 'remarques': remarques[:30]}
+
+
+@app.put('/api/collaborateurs/{cid}')
+async def collaborateurs_modifier(cid: int, request: Request):
+    b = await request.json()
+    c = {k: (int(bool(b[k])) if k == 'actif' else str(b[k] or '').strip()[:500]) for k in _COLLAB if k in b}
+    if 'nom' in c and not c['nom']:
+        raise HTTPException(400, 'Nom obligatoire')
+    if c:
+        with LOCK, db() as cx:
+            cx.execute(f"UPDATE collaborateurs SET {', '.join(k + '=?' for k in c)}, updated=? WHERE id=?", (*c.values(), timestamp(), cid))
+    return collaborateurs_lire()
+
+
+@app.post('/api/collaborateurs')
+async def collaborateurs_ajouter(request: Request):
+    b = await request.json()
+    if not str(b.get('nom') or '').strip():
+        raise HTTPException(400, 'Nom obligatoire')
+    importer_collaborateurs([{**b, 'actif': 1}])
+    return collaborateurs_lire()
+
+
+def _equipe(consultation, lot):
+    with db() as cx:
+        postes = [dict(r) for r in cx.execute('SELECT * FROM equipe_postes WHERE consultation=? AND lot=? ORDER BY ordre, id', (consultation, lot)).fetchall()]
+        an = cx.execute('SELECT resultat, updated FROM equipe_analyses WHERE consultation=? AND lot=?', (consultation, lot)).fetchone()
+        charge = {r['collaborateur_id']: r['n'] for r in cx.execute(
+            'SELECT collaborateur_id, COUNT(*) AS n FROM equipe_postes WHERE confirme=1 AND collaborateur_id IS NOT NULL AND consultation<>? '
+            'GROUP BY collaborateur_id', (consultation,)).fetchall()}
+    for p in postes:
+        for k in ('phases', 'qualifications', 'sources'):
+            p[k] = json.loads(p[k] or '[]')
+    collabs = _collaborateurs()
+    return {'consultation': consultation, 'lot': lot, 'postes': postes, 'analyse': json.loads(an['resultat']) if an else None,
+            'date_analyse': an['updated'] if an else None, 'effectifs': equipe.effectifs(postes),
+            'collaborateurs': collabs, 'fonctions': equipe.fonctions_disponibles([c for c in collabs if c['actif']]),
+            'charge': {str(k): v for k, v in charge.items()}, 'phases': equipe.PHASES}
+
+
+@app.get('/api/equipe/{consultation}')
+def equipe_lire(consultation: str, lot: str = ''):
+    safe_id(consultation)
+    return _equipe(consultation, _lot_propre(lot))
+
+
+@app.post('/api/equipe/{consultation}/proposer')
+def equipe_proposer(consultation: str, lot: str = '', ia: int = 1):
+    # 1. extraits du DCE sur les moyens humains ; 2. l'IA propose l'organisation à partir des FONCTIONS de SIE (aucun nom
+    # envoyé) ; 3. affectation nominative locale parmi les collaborateurs réels. Sans IA configurée : organisation type.
+    safe_id(consultation)
+    lot = _lot_propre(lot)
+    collabs = _collaborateurs(True)
+    fonctions = equipe.fonctions_disponibles(collabs)
+    if not fonctions:
+        raise HTTPException(409, "Importez d'abord le fichier des collaborateurs de SIE (Paramètres > Collaborateurs).")
+    with db() as cx:
+        an = cx.execute('SELECT resultat FROM analyses WHERE consultation=? ORDER BY id DESC LIMIT 1', (consultation,)).fetchone()
+        docs = {r['relpath']: dict(r) for r in cx.execute("SELECT * FROM documents WHERE consultation=? AND category='dce'", (consultation,)).fetchall()}
+    if not an:
+        raise HTTPException(409, "Lancer d'abord l'analyse du DCE.")
+    resultat = analyse_dce.appliquer_champs(json.loads(an['resultat']), _champs(consultation))
+    f = resultat['fiche']
+    lot_info = next((l for l in (f.get('lots') or {}).get('valeur') or [] if re.sub(r'^\D+', '', str(l.get('code') or l.get('numero'))).lstrip('0') == lot.lstrip('0')), None)
+    libelle = f"{lot_info['numero']} — {lot_info['intitule']}" if lot_info else (f"Lot {lot}" if lot else '')
+    delai = (f.get('delai_execution') or {}).get('valeur') if (f.get('delai_execution') or {}).get('statut') == 'extrait' else ''
+    contraintes = [f"{c['theme']} : {c['texte'][:200]}" for c in resultat.get('contraintes') or [] if not c.get('lot') or str(c['lot']) == lot]
+    fournisseur = _ia() if ia else None
+    analyse = {'mode': 'regles', 'exigences': [], 'manques': [], 'controle': {}}
+    if fournisseur is not None:
+        lecteur = analyse_dce.Lecteur(DATA / 'texte')
+        extraits = analyse_ia.selectionner('equipe', resultat.get('inventaire') or [], lot or None,
+                                           lambda rel: lecteur.pages(docs[rel]) if rel in docs else [], plafond=18000)
+        texte = equipe.demande_organisation(libelle, delai, contraintes, fonctions, extraits)
+        try:
+            r = fournisseur.generer(equipe.SYSTEME, texte)
+            roles, exig, manq, ctrl = equipe.verifier_organisation(equipe.parse_json(r['texte']), fonctions, extraits)
+            analyse = {'mode': 'ia', 'modele': r.get('modele'), 'exigences': exig, 'manques': manq, 'controle': ctrl,
+                       'extraits': len(extraits), 'caracteres_envoyes': len(texte)}
+            journaliser(consultation, 'ia_equipe', {'lot': lot, 'modele': r.get('modele'), 'extraits': len(extraits),
+                                                    'caracteres_envoyes': len(texte), 'usage': r.get('usage', {}), **ctrl})
+        except (ValueError, json.JSONDecodeError):
+            roles = []
+            analyse['erreur'] = "Réponse de l'IA illisible : organisation type proposée à la place."
+        except Exception as exc:
+            roles = []
+            analyse['erreur'] = f"IA indisponible ({str(exc)[:160]}) : organisation type proposée à la place."
+        if not roles:
+            analyse['mode'] = 'regles'
+            roles = equipe.organisation_regles(fonctions, libelle, contraintes)
+    else:
+        roles = equipe.organisation_regles(fonctions, libelle, contraintes)
+    with db() as cx:
+        charge = {r['collaborateur_id']: r['n'] for r in cx.execute(
+            'SELECT collaborateur_id, COUNT(*) AS n FROM equipe_postes WHERE confirme=1 AND collaborateur_id IS NOT NULL AND consultation<>? '
+            'GROUP BY collaborateur_id', (consultation,)).fetchall()}
+    postes = equipe.affecter(roles, collabs, charge)
+    ts = timestamp()
+    with LOCK, db() as cx:
+        # les postes confirmés ou ajoutés à la main sont conservés ; seules les propositions précédentes sont remplacées
+        cx.execute("DELETE FROM equipe_postes WHERE consultation=? AND lot=? AND confirme=0 AND origine='auto'", (consultation, lot))
+        gardes = [dict(r) for r in cx.execute('SELECT fonction, collaborateur_id FROM equipe_postes WHERE consultation=? AND lot=?', (consultation, lot)).fetchall()]
+        pris = {g['collaborateur_id'] for g in gardes if g['collaborateur_id']}
+        n = len(gardes)
+        for p in postes:
+            if p['collaborateur_id'] in pris:
+                p['collaborateur_id'] = None
+            if p['collaborateur_id'] is None and sum(1 for g in gardes if g['fonction'] == p['fonction']) >= sum(1 for q in postes if q['fonction'] == p['fonction']):
+                continue    # fonction déjà pourvue par les postes confirmés
+            n += 1
+            cx.execute('INSERT INTO equipe_postes(consultation,lot,ordre,fonction,phases,responsabilites,qualifications,justification,sources,'
+                       "collaborateur_id,confirme,origine,updated) VALUES (?,?,?,?,?,?,?,?,?,?,0,'auto',?)",
+                       (consultation, lot, n, p['fonction'], json.dumps(p['phases']), p['responsabilites'], json.dumps(p['qualifications'], ensure_ascii=False),
+                        p['justification'], json.dumps(p['sources'], ensure_ascii=False), p['collaborateur_id'], ts))
+        cx.execute('INSERT INTO equipe_analyses(consultation,lot,resultat,updated) VALUES (?,?,?,?) ON CONFLICT(consultation,lot) DO UPDATE SET '
+                   'resultat=excluded.resultat, updated=excluded.updated', (consultation, lot, json.dumps(analyse, ensure_ascii=False), ts))
+    journaliser(consultation, 'equipe_proposee', {'lot': lot, 'postes': len(postes), 'mode': analyse['mode']})
+    return _equipe(consultation, lot)
+
+
+@app.post('/api/equipe/{consultation}/postes')
+async def equipe_poste_ajouter(consultation: str, request: Request):
+    safe_id(consultation)
+    b = await request.json()
+    lot = _lot_propre(b.get('lot'))
+    fonction = str(b.get('fonction') or '').strip()[:120]
+    if not fonction:
+        raise HTTPException(400, 'Fonction obligatoire')
+    phases = [p for p in b.get('phases') or ['travaux'] if p in dict(equipe.PHASES)]
+    with LOCK, db() as cx:
+        n = cx.execute('SELECT COALESCE(MAX(ordre),0) AS m FROM equipe_postes WHERE consultation=? AND lot=?', (consultation, lot)).fetchone()['m']
+        cx.execute('INSERT INTO equipe_postes(consultation,lot,ordre,fonction,phases,responsabilites,collaborateur_id,confirme,origine,updated) '
+                   "VALUES (?,?,?,?,?,?,?,0,'manuel',?)", (consultation, lot, n + 1, fonction, json.dumps(phases), str(b.get('responsabilites') or '')[:300],
+                                                       b.get('collaborateur_id') or None, timestamp()))
+    return _equipe(consultation, lot)
+
+
+@app.put('/api/equipe/{consultation}/postes/{pid}')
+async def equipe_poste_modifier(consultation: str, pid: int, request: Request):
+    safe_id(consultation)
+    b = await request.json()
+    with db() as cx:
+        p = cx.execute('SELECT * FROM equipe_postes WHERE consultation=? AND id=?', (consultation, pid)).fetchone()
+    if not p:
+        raise HTTPException(404, 'Poste introuvable')
+    c = {}
+    if 'collaborateur_id' in b:
+        cid = b['collaborateur_id'] or None
+        if cid is not None and not any(x['id'] == int(cid) for x in _collaborateurs()):
+            raise HTTPException(400, 'Collaborateur inconnu')       # jamais de personne hors du fichier SIE
+        c['collaborateur_id'] = int(cid) if cid else None
+    if 'confirme' in b:
+        c['confirme'] = 1 if b['confirme'] else 0
+    for k, n in (('fonction', 120), ('responsabilites', 300)):
+        if k in b:
+            c[k] = str(b[k] or '').strip()[:n]
+    if 'phases' in b:
+        c['phases'] = json.dumps([x for x in b['phases'] or [] if x in dict(equipe.PHASES)])
+    if c:
+        with LOCK, db() as cx:
+            cx.execute(f"UPDATE equipe_postes SET {', '.join(k + '=?' for k in c)}, updated=? WHERE id=?", (*c.values(), timestamp(), pid))
+    return _equipe(consultation, p['lot'])
+
+
+@app.delete('/api/equipe/{consultation}/postes/{pid}')
+def equipe_poste_supprimer(consultation: str, pid: int):
+    safe_id(consultation)
+    with LOCK, db() as cx:
+        p = cx.execute('SELECT lot FROM equipe_postes WHERE consultation=? AND id=?', (consultation, pid)).fetchone()
+        cx.execute('DELETE FROM equipe_postes WHERE consultation=? AND id=?', (consultation, pid))
+    return _equipe(consultation, p['lot'] if p else '')
+
+
+@app.post('/api/equipe/{consultation}/confirmer')
+def equipe_confirmer(consultation: str, lot: str = ''):
+    safe_id(consultation)
+    lot = _lot_propre(lot)
+    with LOCK, db() as cx:
+        cx.execute('UPDATE equipe_postes SET confirme=1, updated=? WHERE consultation=? AND lot=? AND collaborateur_id IS NOT NULL', (timestamp(), consultation, lot))
+    journaliser(consultation, 'equipe_confirmee', {'lot': lot})
+    return _equipe(consultation, lot)
+
+
+@app.get('/api/equipe/{consultation}/texte-memoire')
+def equipe_texte_memoire(consultation: str, lot: str = ''):
+    safe_id(consultation)
+    d = _equipe(consultation, _lot_propre(lot))
+    postes = [p for p in d['postes'] if p['confirme']]
+    if not postes:
+        raise HTTPException(409, "Confirmez d'abord l'équipe projet.")
+    return {'texte': equipe.texte_memoire(postes, {c['id']: c for c in d['collaborateurs']})}
 
