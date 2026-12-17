@@ -60,7 +60,21 @@ def _poids(articles: list[dict]) -> tuple[dict, str]:
     return {}, 'articles'
 
 
-def proposer(duree: int, articles: list[dict], part_preparation: float = 0.18, part_reception: float = 0.12) -> dict:
+def groupes_par_intitule(intitule: str) -> dict:
+    """Corps d'état d'un lot électricité d'après son intitulé (sans chiffrage) : tous ont le même poids."""
+    t = re.sub(r'\s+', ' ', str(intitule or '').lower())
+    g = {'Curage et déposes': 1, 'Cheminements, distribution et réseau de terre': 1, 'Tableaux, TGBT et coffrets': 1,
+         'Appareillage, prises et commandes': 1, 'Éclairage': 1}
+    if re.search(r's[ée]curit[ée]|baes|[ée]clairage de s', t) or 'électricité' in t or 'electricite' in t:
+        g['Éclairage de sécurité'] = 1
+    if re.search(r'courants? faibles?|cfa|vdi|t[ée]l[ée]phon|acc[eè]s|intrusion|vid[ée]o|s[ûu]ret[ée]', t):
+        g['Courants faibles et sûreté (VDI, contrôle d’accès, intrusion, vidéo)'] = 1
+    if re.search(r'\bssi\b|incendie|d[ée]tection', t):
+        g['Système de sécurité incendie'] = 1
+    return g
+
+
+def proposer(duree: int, articles: list[dict], part_preparation: float = 0.18, part_reception: float = 0.12, intitule: str = '') -> dict:
     """Tâches proposées : [{bloc, nom, debut (semaine, 0 = S1), duree, jalon}] et effectif moyen si les heures sont connues."""
     D = max(6, int(duree))
     prep = max(2, round(D * part_preparation))
@@ -68,6 +82,9 @@ def proposer(duree: int, articles: list[dict], part_preparation: float = 0.18, p
     t0, T = prep, max(2, D - prep - rec + 1)
     poids, mode = _poids(articles)
     familles = {a.get('famille') for a in articles}
+    if not poids:   # pas de chiffrage (parcours V3) : corps d'état déduits de l'intitulé du lot, poids égaux
+        poids, mode = groupes_par_intitule(intitule), 'intitule'
+        familles = {f for nom, fams, _ in GROUPES if nom in poids for f in (fams or ())}
     cfa = bool(familles & CFA)
     taches = []
     add = lambda bloc, nom, debut, duree, jalon=False: taches.append(
@@ -106,7 +123,7 @@ def proposer(duree: int, articles: list[dict], part_preparation: float = 0.18, p
     return {'duree': D, 'taches': taches, 'effectif': effectif, 'base': mode}
 
 
-def export_xlsx(titre: str, date_debut: str, duree: int, taches: list[dict], effectif) -> bytes:
+def export_xlsx(titre: str, date_debut: str, duree: int, taches: list[dict], effectif, equipe_txt: str = '') -> bytes:
     """Planning au format SIE : mois et semaines en colonnes, une ligne par tâche, barres colorées par bloc."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -147,7 +164,7 @@ def export_xlsx(titre: str, date_debut: str, duree: int, taches: list[dict], eff
         ws.cell(r, 1, libelle.upper()).font = Font(bold=True, color='1F4E8C')
         for t in ts:
             r += 1
-            ws.cell(r, 1, ('◆ ' if t.get('jalon') else '') + t['nom'])
+            ws.cell(r, 1, ('◆ ' if t.get('jalon') else '') + t['nom'] + (f" — {t['responsable_nom']}" if t.get('responsable_nom') else ''))
             for s in range(fin):
                 c = ws.cell(r, C0 + s)
                 c.border = Border(left=fine)
@@ -156,6 +173,9 @@ def export_xlsx(titre: str, date_debut: str, duree: int, taches: list[dict], eff
     if effectif:
         r += 2
         ws.cell(r, 1, f'Effectif moyen : {effectif} personne(s)').font = Font(italic=True)
+    if equipe_txt:
+        r += 1
+        ws.cell(r, 1, equipe_txt).font = Font(italic=True)
     ws.freeze_panes = ws.cell(7, C0)
     ws.sheet_view.zoomScale = 85
     ws.page_setup.orientation = 'landscape'
@@ -163,3 +183,75 @@ def export_xlsx(titre: str, date_debut: str, duree: int, taches: list[dict], eff
     mem = io.BytesIO()
     wb.save(mem)
     return mem.getvalue()
+
+
+# --------------------------------------------------------------------------- proposition par l'IA (V3, F7)
+SYSTEME_IA = """Tu es conducteur de travaux senior chez SIE, entreprise d'électricité (courants forts, courants faibles, sécurité incendie).
+Tu construis le planning prévisionnel des travaux d'un lot, semaine par semaine. Règles impératives :
+1. Respecte le délai total donné : aucune tâche ne dépasse la dernière semaine.
+2. Une contrainte tirée du DCE (phasage, site occupé, jalon, période de préparation) cite l'extrait [Sn]. Ce qui relève de ta pratique est une hypothèse, à lister dans "hypotheses".
+3. Le responsable de chaque tâche est une FONCTION de l'équipe fournie (libellé exact), jamais un nom ; null si aucune ne convient.
+4. N'invente aucune date ni aucun délai absent des extraits. Réponds en français, uniquement en JSON."""
+
+
+def demande_ia(lot_libelle: str, duree: int, delai: str, fonctions_equipe: list[str], contraintes: list[str], extraits: list[dict]) -> str:
+    blocs = '\n\n'.join(f"[S{i}] {e['source'].rsplit('/', 1)[-1]} — page {e['page']}\n{e['texte']}" for i, e in enumerate(extraits, 1))
+    return f"""Lot : {lot_libelle or 'marché non alloti'}
+Délai d'exécution lu dans le DCE : {delai or 'non trouvé'} — durée totale du planning : {duree} semaines (S1 à S{duree}).
+Équipe projet (fonctions) : {', '.join(fonctions_equipe) or 'non définie'}
+Contraintes relevées par l'analyse du DCE :
+{chr(10).join('- ' + c for c in contraintes[:12]) or '- aucune'}
+
+Format JSON attendu :
+{{"taches": [{{"bloc": "preparation|travaux|reception", "nom": "tâche courte", "debut": 1, "duree": 3, "jalon": false,
+  "responsable": "fonction de l'équipe ou null", "sources": ["S2"]}}],
+ "hypotheses": ["hypothèse de planning non imposée par le DCE"]}}
+"debut" est le numéro de semaine (1 = première semaine). Entre 10 et 25 tâches : préparation (relevés, études d'exécution, visas, commandes),
+travaux par zone ou par phase si le DCE impose un phasage, puis essais, OPR, DOE et réception (jalon).
+
+EXTRAITS DU DCE (délais, phasage, contraintes, jalons) :
+
+{blocs or 'Aucun extrait.'}"""
+
+
+def verifier_ia(donnees: dict, duree: int, fonctions_equipe: list[str], extraits: list[dict]) -> tuple[list[dict], list[str], dict]:
+    import unicodedata
+    simple = lambda x: ''.join(c for c in unicodedata.normalize('NFD', str(x or '').replace('’', "'")) if unicodedata.category(c) != 'Mn').lower().strip()
+    fonctions = {simple(f): f for f in fonctions_equipe}
+    taches, corrigees, sans_resp = [], 0, 0
+    for t in (donnees.get('taches') or [])[:40]:
+        if not isinstance(t, dict) or not str(t.get('nom') or '').strip():
+            continue
+        bloc = t.get('bloc') if t.get('bloc') in dict(BLOCS) else 'travaux'
+        try:
+            debut, d = max(0, int(t.get('debut') or 1) - 1), max(1, int(t.get('duree') or 1))
+        except (TypeError, ValueError):
+            continue
+        if debut >= duree:
+            debut, corrigees = duree - 1, corrigees + 1
+        if debut + d > duree:
+            d, corrigees = duree - debut, corrigees + 1
+        resp = fonctions.get(simple(t.get('responsable')))
+        sans_resp += bool(t.get('responsable')) and not resp
+        ids = [int(m) for x in (t.get('sources') or []) for m in re.findall(r'\d+', str(x))]
+        sources = [{'source': extraits[n - 1]['source'], 'page': extraits[n - 1]['page']} for n in dict.fromkeys(ids) if 1 <= n <= len(extraits)]
+        taches.append({'bloc': bloc, 'nom': str(t['nom']).strip()[:200], 'debut': debut, 'duree': d, 'jalon': bool(t.get('jalon')),
+                       'responsable_fonction': resp, 'sources': sources})
+    ordre = {b: i for i, (b, _) in enumerate(BLOCS)}
+    taches.sort(key=lambda x: (ordre[x['bloc']], x['debut']))
+    hyp = [str(h)[:300] for h in (donnees.get('hypotheses') or [])[:10] if h]
+    return taches, hyp, {'taches_recadrees': corrigees, 'responsables_inconnus': sans_resp}
+
+
+RESP_DEFAUT = {'preparation': (r"bureau d'[ée]tudes|projeteur|dessinat", r'conduct'), 'travaux': (r"chef de chantier|chef d'[ée]quipe", r'conduct'),
+               'reception': (r'conduct', r"charg[ée] d'affaires")}
+
+
+def responsable_defaut(bloc: str, nom: str, fonctions: list[str]) -> str | None:
+    motifs = ((r'ssi|incendie', ) if re.search(r'ssi|incendie', nom, re.I) else ()) + RESP_DEFAUT.get(bloc, ())
+    for m in motifs:
+        f = next((x for x in fonctions if re.search(m, x.replace('’', "'"), re.I)), None)
+        if f:
+            return f
+    return None
+

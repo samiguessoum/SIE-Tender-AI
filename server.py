@@ -170,6 +170,12 @@ def setup():
         cx.execute('CREATE INDEX IF NOT EXISTS memoire_sections_lot ON memoire_sections(consultation, lot, ordre)')
         cx.execute('CREATE TABLE IF NOT EXISTS memoire_blocs (id INTEGER PRIMARY KEY AUTOINCREMENT, cle TEXT NOT NULL DEFAULT \'\', titre TEXT NOT NULL, '
                    'contenu TEXT NOT NULL DEFAULT \'\', updated TEXT NOT NULL)')
+        # V3 : responsable (collaborateur de l'équipe projet) et sources de chaque tâche ; hypothèses de la proposition IA
+        if 'responsable' not in cx.colonnes('planning_taches'):
+            cx.execute('ALTER TABLE planning_taches ADD COLUMN responsable INTEGER')
+            cx.execute("ALTER TABLE planning_taches ADD COLUMN sources TEXT NOT NULL DEFAULT '[]'")
+        if 'ia' not in cx.colonnes('plannings'):
+            cx.execute("ALTER TABLE plannings ADD COLUMN ia TEXT NOT NULL DEFAULT ''")
         # prix retenu : ligne de devis d'où vient le prix fournisseur de l'article (vide = saisi à la main)
         if 'prix_ligne' not in cx.colonnes('articles'):
             cx.execute('ALTER TABLE articles ADD COLUMN prix_ligne INTEGER')
@@ -2443,8 +2449,24 @@ def _planning(consultation, lot):
         t = [dict(r) for r in cx.execute('SELECT * FROM planning_taches WHERE consultation=? AND lot=? ORDER BY ordre, id', (consultation, lot)).fetchall()]
     for x in t:
         x['jalon'] = bool(x['jalon'])
+        x['sources'] = json.loads(x.get('sources') or '[]')
     delai = _delai_dce(consultation)
-    return {'planning': dict(p) if p else None, 'taches': t, 'delai_dce': delai, 'semaines_dce': planning.semaines(delai)}
+    pl = dict(p) if p else None
+    if pl:
+        pl['ia'] = json.loads(pl['ia']) if pl.get('ia') else None
+    eq = _equipe_lot(consultation, lot)
+    return {'planning': pl, 'taches': t, 'delai_dce': delai, 'semaines_dce': planning.semaines(delai),
+            'equipe': eq, 'effectifs_equipe': equipe.effectifs(eq) if eq else None}
+
+
+def _equipe_lot(consultation, lot):
+    # Membres de l'équipe projet du lot (postes pourvus), pour les responsables de tâches et l'effectif
+    with db() as cx:
+        rows = cx.execute('SELECT p.id, p.fonction, p.phases, p.confirme, p.collaborateur_id, c.nom, c.prenom FROM equipe_postes p '
+                          'LEFT JOIN collaborateurs c ON c.id=p.collaborateur_id WHERE p.consultation=? AND p.lot=? ORDER BY p.ordre, p.id',
+                          (consultation, lot)).fetchall()
+    return [{'poste': r['id'], 'fonction': r['fonction'], 'phases': json.loads(r['phases'] or '[]'), 'confirme': bool(r['confirme']),
+             'collaborateur_id': r['collaborateur_id'], 'nom': f"{r['prenom'] or ''} {r['nom'] or ''}".strip()} for r in rows]
 
 
 def _ecrire_taches(cx, consultation, lot, taches):
@@ -2455,8 +2477,13 @@ def _ecrire_taches(cx, consultation, lot, taches):
         debut, duree = int(t.get('debut') or 0), int(t.get('duree') or 1)
         if not (0 <= debut <= 520 and 1 <= duree <= 520):
             raise HTTPException(400, f'Semaines invalides pour « {nom} »')
-        cx.execute('INSERT INTO planning_taches(consultation,lot,ordre,bloc,nom,debut,duree,jalon) VALUES (?,?,?,?,?,?,?,?)',
-                   (consultation, lot, i, bloc, nom, debut, duree, 1 if t.get('jalon') else 0))
+        try:
+            resp = int(t['responsable']) if t.get('responsable') not in (None, '') else None
+        except (TypeError, ValueError):
+            resp = None
+        cx.execute('INSERT INTO planning_taches(consultation,lot,ordre,bloc,nom,debut,duree,jalon,responsable,sources) VALUES (?,?,?,?,?,?,?,?,?,?)',
+                   (consultation, lot, i, bloc, nom, debut, duree, 1 if t.get('jalon') else 0, resp,
+                    json.dumps(t.get('sources') or [], ensure_ascii=False)[:4000]))
 
 
 @app.get('/api/planning/{consultation}')
@@ -2476,12 +2503,47 @@ async def planning_proposer(consultation: str, request: Request):
         raise HTTPException(400, 'Durée en semaines invalide')
     d = chiffrage_liste(consultation)
     r = _regles()
-    prop = planning.proposer(duree, [a for a in d['articles'] if (a['lot'] or '') == lot], r['planning_preparation'] / 100, r['planning_reception'] / 100)
+    with db() as cx:
+        an = cx.execute('SELECT resultat FROM analyses WHERE consultation=? ORDER BY id DESC LIMIT 1', (consultation,)).fetchone()
+        docs = {x['relpath']: dict(x) for x in cx.execute("SELECT * FROM documents WHERE consultation=? AND category='dce'", (consultation,)).fetchall()}
+    resultat = analyse_dce.appliquer_champs(json.loads(an['resultat']), _champs(consultation)) if an else {'fiche': {}}
+    lot_info = next((l for l in ((resultat['fiche'].get('lots') or {}).get('valeur') or []) if re.sub(r'^\D+', '', str(l.get('code') or l.get('numero'))).lstrip('0') == lot.lstrip('0')), None)
+    intitule = lot_info['intitule'] if lot_info else ''
+    prop = planning.proposer(duree, [a for a in d['articles'] if (a['lot'] or '') == lot], r['planning_preparation'] / 100, r['planning_reception'] / 100, intitule)
+    eq = _equipe_lot(consultation, lot)
+    fonctions = list(dict.fromkeys(e['fonction'] for e in eq))
+    ia_info = None
+    fournisseur = _ia() if b.get('ia') and an else None
+    if fournisseur is not None:
+        # Réflexion de l'IA : extraits du DCE sur les délais, le phasage, les contraintes et les jalons ; équipe en FONCTIONS seulement
+        lecteur = analyse_dce.Lecteur(DATA / 'texte')
+        extraits = analyse_ia.selectionner('planning', resultat.get('inventaire') or [], lot or None,
+                                           lambda rel: lecteur.pages(docs[rel]) if rel in docs else [], plafond=18000)
+        contraintes = [f"{c['theme']} : {c['texte'][:200]}" for c in resultat.get('contraintes') or [] if not c.get('lot') or str(c['lot']) == lot]
+        libelle = f"{lot_info['numero']} — {intitule}" if lot_info else (f'Lot {lot}' if lot else '')
+        texte = planning.demande_ia(libelle, duree, _delai_dce(consultation), fonctions, contraintes, extraits)
+        try:
+            rep = await asyncio.to_thread(fournisseur.generer, planning.SYSTEME_IA, texte)
+            taches, hyp, ctrl = planning.verifier_ia(equipe.parse_json(rep['texte']), duree, fonctions, extraits)
+            if len(taches) >= 3:
+                prop = {**prop, 'taches': taches, 'base': 'ia'}
+                ia_info = {'modele': rep.get('modele'), 'hypotheses': hyp, 'controle': ctrl, 'extraits': len(extraits)}
+            journaliser(consultation, 'ia_planning', {'lot': lot, 'modele': rep.get('modele'), 'extraits': len(extraits),
+                                                      'caracteres_envoyes': len(texte), 'usage': rep.get('usage', {}), **ctrl})
+        except Exception as exc:
+            ia_info = {'erreur': f"Proposition de l'IA indisponible ({str(exc)[:160]}) : planning calculé par l'algorithme."}
+    # Responsables : fonction proposée par l'IA, sinon fonction habituelle du bloc ; affectés au collaborateur de l'équipe
+    for t in prop['taches']:
+        f = t.get('responsable_fonction') or planning.responsable_defaut(t['bloc'], t['nom'], fonctions)
+        t['responsable'] = next((e['collaborateur_id'] for e in eq if e['fonction'] == f and e['collaborateur_id']), None)
+    if eq:
+        prop['effectif'] = equipe.effectifs(eq)['travaux'] or prop['effectif']
     date_debut = str(b.get('date_debut') or '')[:10]
     with LOCK, db() as cx:
-        cx.execute('INSERT INTO plannings(consultation,lot,date_debut,duree,effectif,base,valide,updated) VALUES (?,?,?,?,?,?,0,?) '
+        cx.execute('INSERT INTO plannings(consultation,lot,date_debut,duree,effectif,base,valide,updated,ia) VALUES (?,?,?,?,?,?,0,?,?) '
                    'ON CONFLICT(consultation,lot) DO UPDATE SET date_debut=excluded.date_debut, duree=excluded.duree, effectif=excluded.effectif, '
-                   'base=excluded.base, valide=0, updated=excluded.updated', (consultation, lot, date_debut, prop['duree'], prop['effectif'], prop['base'], timestamp()))
+                   'base=excluded.base, valide=0, updated=excluded.updated, ia=excluded.ia',
+                   (consultation, lot, date_debut, prop['duree'], prop['effectif'], prop['base'], timestamp(), json.dumps(ia_info, ensure_ascii=False) if ia_info else ''))
         _ecrire_taches(cx, consultation, lot, prop['taches'])
     journaliser(consultation, 'planning_propose', {'lot': lot, 'duree': prop['duree'], 'taches': len(prop['taches']), 'base': prop['base']})
     return _planning(consultation, lot)
@@ -2524,7 +2586,12 @@ def planning_export(consultation: str, lot: str = ''):
     objet = analyses_resume()['consultations'].get(consultation, {}).get('objet') or consultation
     pl = p['planning'] or {}
     titre = f'Planning prévisionnel SIE — {objet}' + (f' — Lot {lot}' if lot else '')
-    contenu = planning.export_xlsx(titre, pl.get('date_debut') or '', pl.get('duree') or 0, p['taches'], pl.get('effectif'))
+    noms = {e['collaborateur_id']: e['nom'] for e in p['equipe'] if e['collaborateur_id']}
+    for t in p['taches']:
+        t['responsable_nom'] = noms.get(t.get('responsable'), '')
+    e = p['effectifs_equipe']
+    equipe_txt = f"Équipe projet : {e['preparation']} personne(s) en préparation, {e['travaux']} en travaux, {e['reception']} en réception." if e else ''
+    contenu = planning.export_xlsx(titre, pl.get('date_debut') or '', pl.get('duree') or 0, p['taches'], pl.get('effectif'), equipe_txt)
     nom = f'Planning_SIE_{consultation}' + (f'_lot{lot}' if lot else '') + '.xlsx'
     return Response(contenu, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                     headers={'Content-Disposition': "attachment; filename*=utf-8''" + quote(nom)})
