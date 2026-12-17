@@ -1288,7 +1288,7 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
         'regles_memoire': regles_memoire(corpus),
         'rse': rse,
         'contraintes': contraintes_chantier(corpus),
-        'interfaces': interfaces_lots(corpus, fiche['lots']['valeur']),
+        'interfaces': interfaces_lots(corpus, fiche['lots']['valeur'], qr_items),
         'inventaire': inventaire,
         'synthese': {'documents': len(inventaire), 'documents_lus': sum(1 for e in inventaire if e.get('lu')),
                      'par_type': par_type, 'champs_extraits': trouves, 'champs_a_verifier': manquants,
@@ -1583,11 +1583,11 @@ def _ligne_de_tableau(ph: str) -> bool:
     return bool(re.search(r"sous-crit[èe]re|crit[èe]re\s*(?:n[°o]\s*)?\d", ph, re.I)) or ph.count('|') >= 2 or len(re.findall(r'\d\s*%', ph)) >= 2
 
 
-_GENERIQUES = {'travaux', 'lot', 'lots', 'macro', 'courants', 'forts', 'faibles', 'generale', 'general', 'divers', 'equipements',
+_GENERIQUES = {'realisation', 'pose', 'fourniture', 'travaux', 'lot', 'lots', 'macro', 'courants', 'forts', 'faibles', 'generale', 'general', 'divers', 'equipements',
                'installations', 'installation', 'reseaux', 'ouvrages', 'technique', 'techniques', 'batiment', 'tous', 'corps', 'etat'}
 
 
-def interfaces_lots(corpus, lots_fiche: list) -> list:
+def interfaces_lots(corpus, lots_fiche: list, qr_items: list | None = None) -> list:
     """Matrice des interfaces : dans les pièces propres à un lot (CCTP, notices), mentions des autres lots,
     par numéro (« lot 03 ») ou par intitulé (« lot plâtrerie »). Chaque mention garde sa phrase et sa page."""
     simples = [l for l in lots_fiche if not l.get('sous_lots')] + [x for l in lots_fiche for x in (l.get('sous_lots') or [])]
@@ -1595,11 +1595,13 @@ def interfaces_lots(corpus, lots_fiche: list) -> list:
     cibles = []
     for l in simples:
         c = code(l.get('code') or l.get('numero'))
-        mots = [w for w in re.findall(r'[a-z]{5,}', sans_accents(str(l.get('intitule') or '')).lower()) if w not in _GENERIQUES][:2]
+        intitule = str(l.get('intitule') or '')
+        mots = [w for w in dict.fromkeys(re.findall(r'[a-z]{5,}', sans_accents(intitule).lower())) if w not in _GENERIQUES][:4]
+        mots += [w.lower() for w in re.findall(r'\b[A-Z]{2,5}\b', intitule) if w not in ('ET', 'DE', 'DU', 'LOT')]   # sigles : CVC, GTB, SSI…
         motif = r"\blots?\s*(?:n[°o]\s*)?0*" + re.escape(c) + r"(?!\d|\.\d)"
-        if mots:
-            motif += r"|\blots?\s+(?:de\s+|du\s+|des\s+)?(?:" + '|'.join(mots) + r")"
-        cibles.append((c, l.get('intitule') or '', re.compile(motif, re.I)))
+        if mots:   # « lot plâtrerie », « CCTP Gaz spéciaux », « macro-lot CVC », « lot Équipements de laboratoire »
+            motif += r"|\b(?:lots?|cctp|cctc|dpgf|macro[- ]?lots?)\s+(?:[a-z'’]+\s+){0,3}?(?:" + '|'.join(re.escape(m) for m in mots) + r")"
+        cibles.append((c, intitule, re.compile(motif, re.I)))
     paires = {}
     for d in corpus.de_type('CCTP', 'NOTICE', 'DPGF', 'PLANNING'):
         if not d['lot']:
@@ -1619,6 +1621,26 @@ def interfaces_lots(corpus, lots_fiche: list) -> list:
                     e['mentions'] += 1
                     if len(e['extraits']) < 3:
                         e['extraits'].append({'texte': ph, 'source': d['relpath'], 'page': i})
+    # Questions-réponses citant plusieurs lots : l'acheteur y tranche souvent une limite de prestations
+    connus = {c for c, _, _ in cibles}
+    for q in qr_items or []:
+        texte = f"{q.get('question') or ''} {q.get('reponse') or ''}"
+        t = sans_accents(texte)
+        cites = [c for c in dict.fromkeys([code(x) for x in lots_cites(texte)] + [c for c, _, rx in cibles if rx.search(t)]) if c in connus]
+        for a in cites:
+            for b in cites:
+                if a == b:
+                    continue
+                e = paires.setdefault((a, b), {'lot': a, 'autre': b, 'intitule_autre': next((i for c, i, _ in cibles if c == b), ''),
+                                               'mentions': 0, 'extraits': [], '_vues': set()})
+                cle = 'qr' + str(q.get('num'))
+                if cle in e['_vues']:
+                    continue
+                e['_vues'].add(cle)
+                e['mentions'] += 1
+                if len(e['extraits']) < 4:
+                    e['extraits'].append({'texte': f"Q/R n°{q.get('num')} : " + norm(q.get('reponse') or texte)[:240],
+                                          'source': q.get('source') or 'Questions-réponses', 'page': q.get('page'), 'qr': str(q.get('num'))})
     for e in paires.values():
         e.pop('_vues', None)
     return sorted(paires.values(), key=lambda e: (e['lot'], -e['mentions']))

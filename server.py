@@ -2519,7 +2519,8 @@ async def planning_proposer(consultation: str, request: Request):
         # Réflexion de l'IA : extraits du DCE sur les délais, le phasage, les contraintes et les jalons ; équipe en FONCTIONS seulement
         lecteur = analyse_dce.Lecteur(DATA / 'texte')
         extraits = analyse_ia.selectionner('planning', resultat.get('inventaire') or [], lot or None,
-                                           lambda rel: lecteur.pages(docs[rel]) if rel in docs else [], plafond=18000)
+                                           lambda rel: lecteur.pages(docs[rel]) if rel in docs else [], resultat.get('questions_reponses') or [],
+                                           {str(v['question']): [str(x) for x in v.get('lots') or []] for v in resultat.get('vigilances_qr') or []}, plafond=18000)
         contraintes = [f"{c['theme']} : {c['texte'][:200]}" for c in resultat.get('contraintes') or [] if not c.get('lot') or str(c['lot']) == lot]
         libelle = f"{lot_info['numero']} — {intitule}" if lot_info else (f'Lot {lot}' if lot else '')
         texte = planning.demande_ia(libelle, duree, _delai_dce(consultation), fonctions, contraintes, extraits)
@@ -3957,7 +3958,8 @@ def equipe_proposer(consultation: str, lot: str = '', ia: int = 1):
     if fournisseur is not None:
         lecteur = analyse_dce.Lecteur(DATA / 'texte')
         extraits = analyse_ia.selectionner('equipe', resultat.get('inventaire') or [], lot or None,
-                                           lambda rel: lecteur.pages(docs[rel]) if rel in docs else [], plafond=18000)
+                                           lambda rel: lecteur.pages(docs[rel]) if rel in docs else [], resultat.get('questions_reponses') or [],
+                                           {str(v['question']): [str(x) for x in v.get('lots') or []] for v in resultat.get('vigilances_qr') or []}, plafond=18000)
         texte = equipe.demande_organisation(libelle, delai, contraintes, fonctions, extraits)
         try:
             r = fournisseur.generer(equipe.SYSTEME, texte)

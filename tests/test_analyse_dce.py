@@ -543,3 +543,19 @@ def test_clause_d_insertion_niee_non_retenue(tmp_path):
     (d / 'CCAP.txt').write_text("CLAUSE D'INSERTION SOCIALE. Le marché ne fait pas l'objet d'une clause de réinsertion sociale.\n", encoding='utf-8')
     r = A.analyser(_documents_depuis_dossier(d), cache_dir=tmp_path / 'c')
     assert not any(x['theme'] == 'Insertion sociale' for x in r['rse'])
+
+
+def test_interfaces_depuis_les_questions_reponses():
+    class C:
+        def de_type(self, *t):
+            return []
+    lots = [{'numero': 'Macro-lot 2', 'code': 'ML2', 'sous_lots': [{'numero': '2.1', 'intitule': 'Réalisation de travaux de chauffage, ventilation - CVC'},
+                                                                   {'numero': '2.4', 'intitule': 'Gaz spéciaux'}]},
+            {'numero': 'Lot 3', 'code': '3', 'intitule': 'Electricité CFO CFA', 'sous_lots': []},
+            {'numero': 'Lot 4', 'code': '4', 'intitule': "Pose d'ascenseur", 'sous_lots': []}]
+    qr = [{'num': '29', 'question': 'CCTP Gaz spéciaux p.15 : le lot 3 doit-il fournir les attentes des centrales gaz ?', 'reponse': 'Oui.', 'source': 'QR.pdf', 'page': 2},
+          {'num': '32', 'question': 'Sous-comptages des ventilateurs ?', 'reponse': 'À prévoir au lot CVC, compteurs dans les armoires du lot 3.', 'source': 'QR.pdf', 'page': 3},
+          {'num': '34', 'question': "CCTP Ascenseur : ligne téléphonique ?", 'reponse': 'Prévoir la ligne au lot 3.', 'source': 'QR.pdf', 'page': 3}]
+    inter = {(x['lot'], x['autre']): x for x in A.interfaces_lots(C(), lots, qr)}
+    assert {('3', '2.4'), ('3', '2.1'), ('3', '4')} <= set(inter)
+    assert inter[('3', '2.4')]['extraits'][0]['qr'] == '29'

@@ -44,7 +44,7 @@ Chaque élément de liste est un objet {"texte": "phrase courte et précise", "s
 - exigences : normes, performances, essais, documents à fournir, garanties.
 - interfaces : ce qui est à la charge des autres lots ou en coordination avec eux.
 - points_attention : contraintes qui coûtent ou qui risquent (site occupé, travaux de nuit, phasage, dépose, délais).
-Au plus 10 éléments par liste, les plus importants d'abord. N'écris rien qui ne soit pas dans les extraits.""",
+Au plus 12 éléments par liste, les plus importants d'abord. N'écris rien qui ne soit pas dans les extraits.""",
     },
     'regles_memoire': {
         'titre': 'Consignes du mémoire technique',
@@ -196,6 +196,18 @@ def selectionner(tache: str, inventaire: list[dict], lot: str | None, pages_de, 
                 choisis.append(x)
     if not t['requetes']:
         choisis = extraits
+    if tache in ('planning', 'equipe', 'questions') and qr_items:
+        # Les réponses de l'acheteur précisent souvent délais, phasage et moyens : on joint celles qui en parlent
+        motif = {'planning': r"d[ée]lai|planning|phas|jours|semaines|mois|d[ée]marrage|r[ée]ception|tranche",
+                 'equipe': r"personnel|effectif|encadrement|habilitation|qualification|conducteur|chef de chantier",
+                 'questions': r"."}[tache]
+        for q in qr_items:
+            lots = (lots_qr or {}).get(str(q.get('num')), [])
+            if lot and lots and lot not in lots:
+                continue
+            texte = f"Q/R n°{q.get('num')} — Question : {q.get('question') or ''} Réponse : {q.get('reponse') or ''}"
+            if tache != 'questions' and re.search(motif, texte, re.I):
+                choisis.append({'texte': redaction_ia.analyse_dce.norm(texte)[:900], 'source': q.get('source') or 'Questions-réponses', 'page': q.get('page')})
     sortie, total = [], 0
     for x in choisis:
         if total + len(x['texte']) > plafond:
@@ -234,7 +246,7 @@ def verifier(donnees: dict, extraits: list[dict]) -> tuple[dict, dict]:
         if not isinstance(liste, list):
             continue
         garde = []
-        for el in liste[:15]:
+        for el in liste[:60 if cle == 'qr' else 20]:      # toutes les Q/R du lot ; 20 éléments au plus ailleurs
             if not isinstance(el, dict) or not str(el.get('texte') or '').strip():
                 continue
             ids = [int(m) for s in (el.get('sources') or []) for m in re.findall(r'\d+', str(s))]
