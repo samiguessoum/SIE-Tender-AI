@@ -227,10 +227,10 @@ def verifier_ia(donnees: dict, duree: int, fonctions_equipe: list[str], extraits
             debut, d = max(0, int(t.get('debut') or 1) - 1), max(1, int(t.get('duree') or 1))
         except (TypeError, ValueError):
             continue
-        if debut >= duree:
-            debut, corrigees = duree - 1, corrigees + 1
-        if debut + d > duree:
-            d, corrigees = duree - debut, corrigees + 1
+        if debut >= duree or debut + d > duree:      # une tâche hors délai est ramenée dans le délai (comptée une fois)
+            corrigees += 1
+            debut = min(debut, duree - 1)
+            d = min(d, duree - debut)
         resp = fonctions.get(simple(t.get('responsable')))
         sans_resp += bool(t.get('responsable')) and not resp
         ids = [int(m) for x in (t.get('sources') or []) for m in re.findall(r'\d+', str(x))]
