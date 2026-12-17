@@ -1485,14 +1485,14 @@ _RSE = [
 
 def clauses_rse(corpus, fiche) -> list:
     """Passages RSE, insertion et environnement (RC, CCAP, cadre de réponse, AE, CCTP) et critères notés sur ces thèmes."""
-    out, vues = [], set()
+    out, vues, proches = [], set(), []
     for d in corpus.de_type('RC', 'CCAP', 'CRT', 'AE', 'CCTC', 'CCTP'):
         for i, page in enumerate(d['pages'], 1):
             for theme, motif in _RSE:
                 for m in re.finditer(motif, page, re.I):
-                    ph = _phrase(page, m.start(), m.end(), 300)
+                    ph = _phrase_courte(page, m.start(), m.end())
                     cle = re.sub(r'\W+', '', ph.lower())[:100]
-                    if len(ph) < 30 or cle in vues or _ligne_de_tableau(ph) or sum(1 for x in out if x['theme'] == theme) >= 6:
+                    if len(ph) < 30 or cle in vues or _ligne_de_tableau(ph) or _bruit(ph) or _deja_vu(ph, proches) or sum(1 for x in out if x['theme'] == theme) >= 6:
                         continue
                     vues.add(cle)
                     out.append({'theme': theme, 'texte': ph, 'source': d['relpath'], 'page': i, 'lot': d['lot']})
@@ -1510,7 +1510,7 @@ def clauses_rse(corpus, fiche) -> list:
 
 _CONTRAINTES = [
     ('Site occupé', r"site (?:occup[ée]|en (?:fonctionnement|activit[ée]|exploitation))|en milieu occup[ée]|maintien (?:en service|de l'activit[ée])|locaux occup[ée]s"),
-    ('Phasage', r"\bphasage\b|\bphases? de travaux|par phases?\b|par tranches?|tranche (?:ferme|optionnelle)|travaux r[ée]alis[ée]s en \d+ phases"),
+    ('Phasage', r"\bphasage\b|\bphases? de travaux|travaux (?:r[ée]alis[ée]s )?par phases?\b|en \d+ phases\b|par tranches?|tranche (?:ferme|optionnelle)|travaux r[ée]alis[ée]s en \d+ phases"),
     ('Horaires et accès', r"travaux de nuit|(?:le |les )?week-?ends?|hors heures? (?:d'ouverture|ouvr[ée]es)|vacances scolaires|"
                           r"horaires? (?:de travail|d'intervention|impos[ée]s)|badge|contr[ôo]le d'acc[èe]s au site|plan de pr[ée]vention"),
     ('Risques particuliers', r"\bamiante\b|\bplomb\b|travaux en hauteur|espace confin[ée]|habilitations? [ée]lectriques?|ATEX|consignation"),
@@ -1521,21 +1521,56 @@ _CONTRAINTES = [
 
 def contraintes_chantier(corpus) -> list:
     """Points structurants de l'affaire : site occupé, phasage, horaires, risques, coactivité, délais. Une phrase sourcée par point."""
-    out, vues = [], set()
+    out, vues, proches = [], set(), []
     for d in corpus.de_type('RC', 'CCAP', 'CCTC', 'CCTP', 'PGC', 'CRT', 'PLANNING'):
         for i, page in enumerate(d['pages'], 1):
             for theme, motif in _CONTRAINTES:
                 if sum(1 for x in out if x['theme'] == theme) >= 4:
                     continue
                 for m in re.finditer(motif, page, re.I):
-                    ph = _phrase(page, m.start(), m.end(), 300)
+                    ph = _phrase_courte(page, m.start(), m.end())
                     cle = re.sub(r'\W+', '', ph.lower())[:100]
-                    if len(ph) < 30 or cle in vues or _ligne_de_tableau(ph):
+                    if len(ph) < 30 or cle in vues or _ligne_de_tableau(ph) or _bruit(ph) or _deja_vu(ph, proches):
                         continue
                     vues.add(cle)
                     out.append({'theme': theme, 'texte': ph, 'source': d['relpath'], 'page': i, 'lot': d['lot']})
                     break
     return out
+
+
+def _phrase_courte(texte: str, debut: int, fin: int, maxi: int = 280) -> str:
+    """Phrase autour d'un mot repéré, sans remonter loin quand le texte n'a pas de ponctuation (tableaux, en-têtes)."""
+    a = max(texte.rfind('. ', 0, debut), texte.rfind(' • ', 0, debut), texte.rfind('■', 0, debut), texte.rfind(' ; ', 0, debut))
+    if a < debut - 90:                       # pas de début de phrase proche : on part du mot qui précède de peu
+        a = texte.rfind(' ', 0, max(0, debut - 60))
+    b = min([i for i in (texte.find('. ', fin), texte.find(' • ', fin), texte.find('■', fin), texte.find(' ; ', fin)) if i >= 0] or [len(texte)])
+    return texte[a + 1:min(b + 1, a + 1 + maxi)].strip(' .•■;')
+
+
+def _bruit(ph: str) -> bool:
+    """Sommaire, en-tête, tableau ou lien plutôt qu'une phrase : à écarter des points structurants et des clauses."""
+    lettres = [c for c in ph if c.isalpha()]
+    if not lettres or (len(ph) > 90 and sum(c.isupper() for c in lettres) / len(lettres) > 0.45):
+        return True
+    if len(ph) > 25 and sum(c.isupper() for c in lettres) / len(lettres) > 0.6 and re.search(r'\d', ph):
+        return True                          # titre de sommaire : « DELAI D'EXECUTION DES TRAVAUX 4.2 »
+    if re.search(r'signet non d[ée]fini|\bpage\s*\d+\s*/\s*\d+|(?:^|\s)\d+(?:\.\d+)+\s*$|\barticle\s+\d+\s*[–-][^.]{0,60}\barticle\s+\d+', ph, re.I) \
+            or len(re.findall(r'(?:^|\s)\d+(?:\.\d+){1,3}\s+[A-ZÉ]', ph)) >= 2:
+        return True                          # sommaire, en-tête ou pied de page
+    return bool(re.search(r'https?://|www\.|\bsommaire\b', ph, re.I)) or len(re.findall(r'\b\d+(?:\.\d+)+\s*[–-]', ph)) >= 2 \
+        or len(re.findall(r'(?<![\w.])\d+(?:[.,]\d+)?(?![\w.])', ph)) > 10 or (len(re.findall(r'[a-zà-ÿ]{3,}', ph)) < 3 and not re.search(r'[A-Z]{5,}', ph))
+
+
+def _deja_vu(ph: str, vus: list) -> bool:
+    """Même passage déjà retenu (tableau de synthèse répété, phrase coupée à deux endroits) : 60 % de mots en commun."""
+    m = set(re.findall(r'[a-z0-9]{4,}', sans_accents(ph).lower()))
+    if not m:
+        return True
+    for autre in vus:
+        if len(m & autre) / max(1, min(len(m), len(autre))) >= 0.6:
+            return True
+    vus.append(m)
+    return False
 
 
 def _ligne_de_tableau(ph: str) -> bool:

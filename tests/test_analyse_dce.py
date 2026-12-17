@@ -520,3 +520,18 @@ def test_criteres_sans_doublon_ni_libelle_coupe():
     assert [x['code'] for x in c] == ['1', '2', '3'] and [x['code'] for x in c[0]['sous_criteres']] == ['1.1', '1.2']
     assert c[1]['libelle'] == 'Prix' and c[2]['libelle'] == 'Démarche environnementale'
     assert c[0]['sous_criteres'][1]['libelle'] == 'Délai (moyens associés)'
+
+
+def test_points_structurants_sans_bruit():
+    for bruit in ("SOMMAIRE PRESCRIPTIONS COMMUNES 6 PRESENTATION DU PROJET 6 CLASSEMENT INCENDIE 6",
+                  "Qualibat : https://www.qualibat.com/nomenclature-qualibat Lien Qualifelec",
+                  "DELAI D'EXECUTION DES TRAVAUX 4.2", "Horaires de travail Erreur ! Signet non défini",
+                  "3.1.3 Travaux de protection des ouvrages existants 3.1.4 Etudes d'exécution",
+                  "CCTP Lot 2 – Kardham Page 13 / 55 RAPPEL SUR LES RESPONSABILITE RSE"):
+        assert A._bruit(bruit), bruit
+    for phrase in ("Les travaux auront lieu en site occupé", "Le délai d'exécution est de 8 mois, période de préparation de 1 mois incluse",
+                   "PRESENCE DE MATERIAUX ET PRODUITS CONTENANT DE L'AMIANTE"):
+        assert not A._bruit(phrase), phrase
+    vus = []
+    assert not A._deja_vu("Structure 2 macro lots Délai 18 mois Développement durable Clause sociale", vus)
+    assert A._deja_vu("2 macro lots Délai 18 mois Développement durable Clause sociale - Clause environnementale", vus)
