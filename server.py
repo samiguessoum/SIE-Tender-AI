@@ -1387,6 +1387,9 @@ def analyse_documents(consultation: str):
                        'priorite=excluded.priorite, page=excluded.page, lots=excluded.lots, updated=excluded.updated',
                        (consultation, _cle_alerte(a), a.get('categorie'), a.get('priorite'), a['titre'], a.get('detail'),
                         a.get('source'), a.get('page'), json.dumps(a.get('lots') or []), ts, ts))
+        # Une alerte que la nouvelle analyse ne produit plus (additif, règle corrigée) et que personne n'a traitée disparaît ;
+        # celles que SIE a classées (traitée, bloquante, sans objet…) restent pour l'historique.
+        cx.execute("DELETE FROM alertes WHERE consultation=? AND updated<? AND origine='analyse' AND (statut IS NULL OR statut='' OR statut='À vérifier')", (consultation, ts))
     # Repérage lexical complémentaire : seulement les pièces écrites lues (jamais les plans), réparti entre elles.
     lus = {e['relpath'] for e in resultat['inventaire'] if e.get('lu')}
     ordre = sorted([d for d in docs if d['relpath'] in lus],
