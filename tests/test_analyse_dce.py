@@ -559,3 +559,12 @@ def test_interfaces_depuis_les_questions_reponses():
     inter = {(x['lot'], x['autre']): x for x in A.interfaces_lots(C(), lots, qr)}
     assert {('3', '2.4'), ('3', '2.1'), ('3', '4')} <= set(inter)
     assert inter[('3', '2.4')]['extraits'][0]['qr'] == '29'
+
+
+def test_delai_ecrit_en_lettres_et_en_chiffres(tmp_path):
+    d = tmp_path / 'DCE'
+    d.mkdir()
+    (d / 'RC.txt').write_text("REGLEMENT DE LA CONSULTATION\nDurée du marché ou délai d'exécution : Le délai d'exécution des travaux est fixé "
+                              "à vingt-quatre (24) mois y compris période de préparation de trois (3) mois.\n", encoding='utf-8')
+    r = A.analyser(_documents_depuis_dossier(d), cache_dir=tmp_path / 'c')
+    assert r['fiche']['delai_execution']['valeur'] == '24 mois'

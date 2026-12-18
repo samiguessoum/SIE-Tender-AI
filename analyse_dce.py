@@ -870,6 +870,11 @@ def analyser(documents: list[dict], cache_dir: Path | None = None, lots_retenus:
     r = corpus.chercher(r"D[ée]lai\s*(?:d'ex[ée]cution)?\s*:?\s*(\d+\s*(?:mois|semaines|jours))", PROC)
     if not r:
         r = corpus.chercher(r"d[ée]lai (?:total |global )?d'ex[ée]cution[^.]{0,120}?(?:est fix[ée] [àa]|sera de|est de)\s*(\d+\s*(?:mois|semaines|jours(?: calendaires)?))", ['RC', 'CCAP', 'AE'])
+    if not r:   # nombre écrit en lettres puis en chiffres : « fixé à vingt-quatre (24) mois »
+        r = corpus.chercher(r"d[ée]lai (?:total |global )?d'ex[ée]cution[^.]{0,120}?(?:est fix[ée] [àa]|sera de|est de)\s*[a-zéèû -]{3,40}\(\s*(\d+)\s*\)\s*(mois|semaines|jours)", ['RC', 'CCAP', 'AE'], groupe=None)
+        if r:
+            m = r[4]
+            r = (f'{m.group(1)} {m.group(2)}',) + tuple(r[1:])
     fiche['delai_execution'] = champ(*r[:4]) if r else champ(None)
     r1 = corpus.chercher(r'(prix (?:globaux et )?forfaitaires?|prix unitaires|prix mixtes)', PROC)
     r2 = corpus.chercher(r'\b(r[ée]visables?|actualisables?|fermes? et d[ée]finitifs?)\b', RC)
