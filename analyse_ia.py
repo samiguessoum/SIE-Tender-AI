@@ -309,3 +309,102 @@ def executer(fournisseur, tache: str, extraits: list[dict], lot: str | None, int
     return {'tache': tache, 'titre': TACHES[tache]['titre'], 'lot': lot, 'resultat': propre, 'controle': controle,
             'modele': r.get('modele'), 'fournisseur': getattr(fournisseur, 'nom', ''), 'usage': r.get('usage', {}),
             'extraits': len(extraits), 'caracteres_envoyes': len(texte_demande)}
+
+
+# --------------------------------------------------------------------------- informations de la consultation non trouvées par les règles
+CHAMPS = {   # clé : (libellé, format attendu, requête de recherche)
+    'reference': ("Référence ou numéro de la consultation", "tel qu'écrit (ex. MX25-132, 2026-AO-041)", "référence numéro de la consultation marché procédure n°"),
+    'objet': ("Objet du marché", "une phrase", "objet de la consultation du marché travaux de"),
+    'procedure': ("Type de procédure", "ex. Appel d'offres ouvert, Procédure adaptée", "procédure adaptée appel d'offres ouvert article R2123 R2124 code de la commande publique"),
+    'acheteur': ("Acheteur (pouvoir adjudicateur)", "nom de l'organisme", "pouvoir adjudicateur acheteur maître d'ouvrage identification de l'acheteur"),
+    'contact': ("Contact de l'acheteur", "nom, fonction, téléphone ou courriel", "renseignements contact adresse courriel téléphone service"),
+    'lieu': ("Lieu d'exécution", "adresse ou site", "lieu d'exécution adresse du site des travaux"),
+    'date_limite': ("Date limite de remise des offres", "JJ/MM/AAAA à HHhMM", "date limite de remise des offres plis heure"),
+    'date_limite_questions': ("Date limite des questions", "JJ/MM/AAAA ou « N jours avant la remise »", "questions des candidats renseignements complémentaires au plus tard jours avant"),
+    'visite': ("Visite du site", "« oui » si obligatoire, « non » sinon, avec les modalités", "visite du site obligatoire facultative attestation de visite rendez-vous"),
+    'validite_offres': ("Durée de validité des offres", "ex. 120 jours", "délai de validité des offres jours"),
+    'delai_execution': ("Délai d'exécution", "ex. 18 mois", "délai d'exécution durée du marché mois période de préparation"),
+    'forme_prix': ("Forme et variation des prix", "ex. Prix global et forfaitaire, révisable", "forme du prix global forfaitaire unitaire révisables actualisables fermes"),
+    'variantes': ("Variantes", "« Autorisées », « Non autorisées » ou « Imposées »", "variantes autorisées interdites prestations supplémentaires éventuelles"),
+    'memoire_pages': ("Limite du mémoire technique", "ex. 20 pages", "mémoire technique nombre de pages maximum limité"),
+    'moa': ("Maître d'ouvrage", "nom", "maître d'ouvrage"),
+    'moe': ("Maître d'œuvre", "nom", "maître d'œuvre maîtrise d'œuvre"),
+    'architecte': ("Architecte", "nom", "architecte"),
+    'sps': ("Coordonnateur SPS", "nom", "coordonnateur sécurité protection de la santé SPS"),
+    'ssi': ("Coordonnateur SSI", "nom", "coordonnateur système de sécurité incendie SSI"),
+    'controleur_technique': ("Contrôleur technique", "nom", "contrôleur technique contrôle technique bureau de contrôle"),
+    'opc': ("OPC", "nom", "ordonnancement pilotage coordination OPC"),
+}
+TYPES_CHAMPS = ('RC', 'CCAP', 'AE', 'CRT', 'RC_ANNEXE')
+
+SYSTEME_CHAMPS = """Tu relèves des informations dans le dossier de consultation d'un marché public de travaux, à partir d'extraits numérotés [S1], [S2]…
+Règles impératives : la valeur est recopiée telle qu'elle figure dans l'extrait (chiffres, dates, noms) ; chaque valeur cite l'extrait
+d'où elle vient et une citation exacte et courte de cet extrait ; si l'information n'est pas dans les extraits, renvoie null. Uniquement du JSON."""
+
+
+def selectionner_champs(manquants: list[str], inventaire: list[dict], pages_de, plafond: int = 18000) -> list[dict]:
+    pieces = [e for e in inventaire if e['type'] in TYPES_CHAMPS and not e.get('doublon_de') and not e.get('ancienne_version')]
+    extraits = []
+    for e in pieces:
+        extraits += redaction_ia.decouper(pages_de(e['relpath']), e['relpath'], 'dce')
+    if not extraits:
+        return []
+    index = redaction_ia.IndexBM25(extraits)
+    choisis, vus, total = [], set(), 0
+    for k in manquants:
+        for x in index.chercher(CHAMPS[k][2], k=3):
+            cle = (x['source'], x['page'], x['texte'][:80])
+            if cle in vus or total + len(x['texte']) > plafond:
+                continue
+            vus.add(cle)
+            total += len(x['texte'])
+            choisis.append({k2: x[k2] for k2 in ('texte', 'source', 'page')})
+    return choisis
+
+
+def demande_champs(manquants: list[str], extraits: list[dict]) -> str:
+    blocs = '\n\n'.join(f"[S{i}] {e['source'].rsplit('/', 1)[-1]} — page {e['page']}\n{e['texte']}" for i, e in enumerate(extraits, 1))
+    liste = '\n'.join(f'- {k} : {CHAMPS[k][0]} ({CHAMPS[k][1]})' for k in manquants)
+    return f"""Informations à relever :
+{liste}
+
+Format JSON attendu :
+{{"champs": [{{"cle": "delai_execution", "valeur": "24 mois", "source": "S3", "citation": "délai d'exécution des travaux est fixé à vingt-quatre (24) mois"}}]}}
+Une entrée par information trouvée ; n'écris pas les informations absentes des extraits.
+
+EXTRAITS :
+
+{blocs}"""
+
+
+def _simple(t: str) -> str:
+    return re.sub(r'\s+', ' ', redaction_ia.analyse_dce.sans_accents(str(t or '')).lower().replace('’', "'"))
+
+
+def verifier_champs(donnees: dict, manquants: list[str], extraits: list[dict]) -> tuple[list[dict], int]:
+    """Garde une valeur seulement si l'extrait cité existe, contient la citation, et contient ses chiffres et l'essentiel de ses mots."""
+    out, rejetes = [], 0
+    for c in donnees.get('champs') or []:
+        if not isinstance(c, dict) or c.get('cle') not in manquants or not str(c.get('valeur') or '').strip():
+            continue
+        m = re.search(r'\d+', str(c.get('source') or ''))
+        n = int(m.group(0)) if m else 0
+        if not 1 <= n <= len(extraits):
+            rejetes += 1
+            continue
+        ext, val, cit = _simple(extraits[n - 1]['texte']), str(c['valeur']).strip()[:300], _simple(c.get('citation'))
+        v = _simple(val)
+        chiffres_ok = all(x in re.sub(r'\s', '', ext) for x in re.findall(r'\d+', re.sub(r'\s', '', v)))
+        mots = [w for w in re.findall(r"[a-z]{4,}", v) if w not in ('jours', 'mois', 'semaines', 'avant', 'remise', 'autorisees', 'non')]
+        mots_ok = not mots or sum(w in ext for w in mots) / len(mots) >= 0.6
+        cit_ok = len(cit) >= 12 and (cit in ext or sum(w in ext for w in cit.split()) / max(1, len(cit.split())) >= 0.8)
+        if c['cle'] == 'visite':
+            chiffres_ok, mots_ok = True, 'visite' in ext
+        if c['cle'] == 'variantes':
+            mots_ok = 'variante' in ext
+        if not (chiffres_ok and mots_ok and cit_ok):
+            rejetes += 1
+            continue
+        out.append({'cle': c['cle'], 'libelle': CHAMPS[c['cle']][0], 'valeur': val, 'source': extraits[n - 1]['source'],
+                    'page': extraits[n - 1]['page'], 'citation': str(c.get('citation') or '')[:300]})
+    return out, rejetes

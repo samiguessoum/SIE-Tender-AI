@@ -171,6 +171,11 @@ def setup():
         cx.execute('CREATE TABLE IF NOT EXISTS memoire_blocs (id INTEGER PRIMARY KEY AUTOINCREMENT, cle TEXT NOT NULL DEFAULT \'\', titre TEXT NOT NULL, '
                    'contenu TEXT NOT NULL DEFAULT \'\', updated TEXT NOT NULL)')
         # V3 : responsable (collaborateur de l'équipe projet) et sources de chaque tâche ; hypothèses de la proposition IA
+        # V3 : une information complétée par l'IA puis acceptée garde sa source (pièce et page)
+        if 'source' not in cx.colonnes('champs_valides'):
+            cx.execute("ALTER TABLE champs_valides ADD COLUMN source TEXT NOT NULL DEFAULT ''")
+            cx.execute('ALTER TABLE champs_valides ADD COLUMN page INTEGER')
+            cx.execute("ALTER TABLE champs_valides ADD COLUMN origine TEXT NOT NULL DEFAULT ''")
         if 'responsable' not in cx.colonnes('planning_taches'):
             cx.execute('ALTER TABLE planning_taches ADD COLUMN responsable INTEGER')
             cx.execute("ALTER TABLE planning_taches ADD COLUMN sources TEXT NOT NULL DEFAULT '[]'")
@@ -1294,7 +1299,9 @@ def _alertes(consultation):
 
 def _champs(consultation):
     with db() as cx:
-        return {r['champ']: {'valeur': r['valeur'], 'verifie': bool(r['verifie']), 'auteur': r['auteur'], 'updated': r['updated']}
+        return {r['champ']: {'valeur': r['valeur'], 'verifie': bool(r['verifie']), 'auteur': r['auteur'], 'updated': r['updated'],
+                             'source': r['source'] if 'source' in r.keys() else '', 'page': r['page'] if 'page' in r.keys() else None,
+                             'origine': r['origine'] if 'origine' in r.keys() else ''}
                 for r in cx.execute('SELECT * FROM champs_valides WHERE consultation=?', (consultation,)).fetchall()}
 
 
@@ -1314,6 +1321,9 @@ async def analyse_champ(consultation: str, request: Request):
         valeur = None if valeur is None else str(valeur).strip()[:1000] or None
         verifie = bool(body.get('verifie'))
         auteur = str(body.get('auteur') or '')[:120]
+        source = str(body.get('source') or '')[:500]           # valeur proposée par l'IA puis acceptée : pièce et page
+        page = int(body['page']) if str(body.get('page') or '').isdigit() else None
+        origine = 'ia' if body.get('origine') == 'ia' and source else ''
     except Exception:
         raise HTTPException(400, 'Format attendu : {"champ": "date_limite", "valeur": "..." | null, "verifie": true}')
     if champ not in CHAMPS_MODIFIABLES:
@@ -1324,11 +1334,52 @@ async def analyse_champ(consultation: str, request: Request):
         if valeur is None and not verifie:
             cx.execute('DELETE FROM champs_valides WHERE consultation=? AND champ=?', (consultation, champ))
         else:
-            cx.execute('INSERT INTO champs_valides(consultation,champ,valeur,verifie,auteur,updated) VALUES (?,?,?,?,?,?) '
+            cx.execute('INSERT INTO champs_valides(consultation,champ,valeur,verifie,auteur,updated,source,page,origine) VALUES (?,?,?,?,?,?,?,?,?) '
                        'ON CONFLICT(consultation,champ) DO UPDATE SET valeur=excluded.valeur, verifie=excluded.verifie, '
-                       'auteur=excluded.auteur, updated=excluded.updated', (consultation, champ, valeur, int(verifie), auteur, timestamp()))
-    journaliser(consultation, 'analyse_champ', {'champ': champ, 'valeur': valeur, 'verifie': verifie, 'auteur': auteur})
+                       'auteur=excluded.auteur, updated=excluded.updated, source=excluded.source, page=excluded.page, origine=excluded.origine',
+                       (consultation, champ, valeur, int(verifie), auteur, timestamp(), source, page, origine))
+    journaliser(consultation, 'analyse_champ', {'champ': champ, 'valeur': valeur, 'verifie': verifie, 'auteur': auteur, 'origine': origine})
     return analyse_derniere(consultation)
+
+
+@app.post('/api/analyse/{consultation}/completer-ia')
+async def analyse_completer_ia(consultation: str):
+    # Informations restées « À vérifier » après les règles : l'IA les cherche dans les pièces de l'acheteur (RC, CCAP, AE, cadre).
+    # Chaque proposition cite son extrait ; rien n'est appliqué sans l'accord de SIE.
+    safe_id(consultation)
+    fournisseur = _ia()
+    if fournisseur is None:
+        raise HTTPException(503, "IA non configurée : ajouter OPENAI_API_KEY dans ~/SIE_data/ia.env puis relancer.")
+    with db() as cx:
+        an = cx.execute('SELECT resultat FROM analyses WHERE consultation=? ORDER BY id DESC LIMIT 1', (consultation,)).fetchone()
+        docs = {r['relpath']: dict(r) for r in cx.execute("SELECT * FROM documents WHERE consultation=? AND category='dce'", (consultation,)).fetchall()}
+    if not an:
+        raise HTTPException(409, "Lancer d'abord l'analyse du DCE.")
+    resultat = analyse_dce.appliquer_champs(json.loads(an['resultat']), _champs(consultation))
+    manquants = [k for k in analyse_ia.CHAMPS if (resultat['fiche'].get(k) or {}).get('statut') != 'extrait']
+    if not manquants:
+        return {'propositions': [], 'manquants': [], 'rejetes': 0, 'message': 'Toutes les informations ont été trouvées.'}
+    lecteur = analyse_dce.Lecteur(DATA / 'texte')
+    extraits = analyse_ia.selectionner_champs(manquants, resultat.get('inventaire') or [], lambda rel: lecteur.pages(docs[rel]) if rel in docs else [])
+    if not extraits:
+        raise HTTPException(409, 'Aucune pièce lisible (RC, CCAP, AE) dans le DCE.')
+    texte = analyse_ia.demande_champs(manquants, extraits)
+    try:
+        rep = await asyncio.to_thread(fournisseur.generer, analyse_ia.SYSTEME_CHAMPS, texte)
+        props, rejetes = analyse_ia.verifier_champs(analyse_ia._json(rep['texte']), manquants, extraits)
+    except (ValueError, json.JSONDecodeError):
+        raise HTTPException(502, "Réponse de l'IA illisible : relancer.")
+    except Exception as exc:
+        raise HTTPException(502, f"Appel à l'IA impossible : {exc}")
+    sortie = {'propositions': props, 'manquants': manquants, 'rejetes': rejetes, 'modele': rep.get('modele'), 'extraits': len(extraits)}
+    ts = timestamp()
+    with LOCK, db() as cx:
+        cx.execute('INSERT INTO ia_analyses(consultation,tache,lot,empreinte,resultat,created) VALUES (?,?,?,?,?,?)',
+                   (consultation, 'champs', '', hashlib.sha256(texte.encode()).hexdigest(),
+                    json.dumps({'tache': 'champs', 'lot': None, 'resultat': sortie}, ensure_ascii=False), ts))
+    journaliser(consultation, 'ia_champs', {'modele': rep.get('modele'), 'manquants': len(manquants), 'trouves': len(props), 'rejetes': rejetes,
+                                            'extraits': len(extraits), 'caracteres_envoyes': len(texte), 'usage': rep.get('usage', {})})
+    return {**sortie, 'date': ts}
 
 
 def _corrections(consultation):

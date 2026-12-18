@@ -330,6 +330,7 @@ function pfAnalyseV3(){
  html=html.replace(/<button class="btn primary" onclick="siePrefillFiche\(\)">[^<]*<\/button>/,'').replace('<h1>Analyse du DCE</h1>','<h1>Analyse et synthèse</h1>')
   .replace('<div class="pf-tabs">',`<div class="pf-tabs"><button class="${par?'on':''}" onclick="pfAnaOnglet='parlot';render()">Synthèse par lot</button>`)
   .replace(/>(haute|moyenne|normale)<\/span>/g,(m,p)=>'>'+({haute:'Critique',moyenne:'Important',normale:'Informatif'})[p]+'</span>');
+ if(a&&a.analyse){const carte=pfChampsIACarte(id,a.analyse);if(carte)html=html.replace('<div class="pf-tabs">',carte+'<div class="pf-tabs">')}
  if(par){html=html.replace(`<button class="on" onclick="pfAnaOnglet='lot';render()">`,`<button class="" onclick="pfAnaOnglet='lot';render()">`);
   html=html.replace('<!--PF-CORPS-->',a&&a.analyse?pfSyntheseParLot(id,a.analyse):'')}
  return html;
@@ -586,6 +587,35 @@ function pfMemoireV3(){
  h=h.replace('↓ Exporter en Word</a>','↓ Exporter en Word</a>'+outils);
  const k=h.indexOf('<h3>Mémoire — ');if(k<0)return h;const i=h.lastIndexOf('<section',k);
  return h.slice(0,i)+pfCouvCarte(id,lot)+h.slice(i);
+}
+
+
+// ---------------------------------------------------------------------------------------------- analyse : compléter avec l'IA
+// Informations restées « À vérifier » après les règles : l'IA les cherche dans les pièces de l'acheteur. Chaque proposition cite
+// son extrait ; SIE l'accepte (elle garde sa source) ou la rejette.
+const PF_CHAMPS_IA=['reference','objet','procedure','acheteur','contact','lieu','date_limite','date_limite_questions','visite','validite_offres','delai_execution','forme_prix','variantes','memoire_pages','moa','moe','architecte','sps','ssi','controleur_technique','opc'];
+const pfChampsIA={occ:'',rejetes:new Set()};
+async function pfCompleterIA(){
+ const id=sieCurrentId();pfChampsIA.occ='ia';render();
+ try{const r=await sieJson('/api/analyse/'+encodeURIComponent(id)+'/completer-ia',{method:'POST'});pfIALect[id+'|champs|']={resultat:r,date:r.date};
+  toast(r.propositions.length?`${r.propositions.length} information(s) trouvée(s) par l’IA sur ${r.manquants.length} : à accepter une par une.`:(r.message||'L’IA n’a rien trouvé de plus dans les pièces de l’acheteur.'))}
+ catch(e){alert(e.message)}pfChampsIA.occ='';render();
+}
+async function pfChampAccepter(cle){
+ const id=sieCurrentId(),p=((pfIALect[id+'|champs|']||{}).resultat||{}).propositions.find(x=>x.cle===cle);if(!p)return;
+ try{const r=await sieJson('/api/analyse/'+encodeURIComponent(id)+'/champs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({champ:cle,valeur:p.valeur,source:p.source,page:p.page,origine:'ia',verifie:false})});
+  sieAnalyses[id]={...sieAnalyses[id],...r};pfSyncFiche(id);pfRemplir&&pfRemplir(id);delete pfResume[id];if(typeof pfAnaResumeRecharger==='function')pfAnaResumeRecharger();toast(p.libelle+' enregistré(e), avec sa source.')}
+ catch(e){alert(e.message)}render();
+}
+function pfChampsIACarte(id,an){
+ pfIACharger(id);const f=an.fiche||{},manq=PF_CHAMPS_IA.filter(k=>(f[k]||{}).statut!=='extrait'),R=((pfIALect[id+'|champs|']||{}).resultat)||null;
+ const props=R?R.propositions.filter(p=>manq.includes(p.cle)&&!pfChampsIA.rejetes.has(id+'|'+p.cle)):[];
+ if(!manq.length&&!props.length)return '';
+ const ia=(sieIA.statut||{}).configure,lib=Object.fromEntries(SIE_CHAMPS);
+ return pfCarte(`Informations non trouvées par la lecture automatique (${manq.length})`,`${manq.map(k=>lib[k]||k).join(' · ')}. ${ia?'L’IA peut les chercher dans le RC, le CCAP, l’acte d’engagement et le cadre de réponse : chaque valeur cite sa pièce, vous l’acceptez ou la rejetez.':''}`,
+  ia?`<button class="btn sm ${props.length?'':'primary'}" ${pfChampsIA.occ?'disabled':''} onclick="pfCompleterIA()">${pfChampsIA.occ?'<span class="pf-spin"></span> Recherche…':R?'↻ Relancer':'✦ Compléter avec l’IA'}</button>`:'',
+  props.length?`<div class="card-body">${props.map(p=>`<div class="pf-couv-l"><span class="badge blue">✦ IA</span><div><b>${esc(p.libelle)} :</b> ${esc(p.valeur)} ${sieSrc({source:p.source,page:p.page,extrait:p.citation})}<div class="pf-sub">« ${esc(p.citation)} »</div></div><span class="pf-q-a"><button class="btn sm primary" onclick="pfChampAccepter('${p.cle}')">Accepter</button><button class="btn sm ghost" onclick="pfChampsIA.rejetes.add('${id}|${p.cle}');render()">Rejeter</button></span></div>`).join('')}${R.rejetes?`<p class="pf-note">${R.rejetes} proposition(s) écartée(s) d’office : valeur absente de l’extrait cité.</p>`:''}</div>`
+  :R?`<div class="card-body"><p class="small muted">Dernière recherche : rien de plus trouvé dans les pièces de l’acheteur${R.rejetes?` (${R.rejetes} proposition(s) écartée(s) faute de preuve)`:''}. Ces informations sont peut-être absentes du DCE : voir les questions à la MOA.</p></div>`:'');
 }
 
 // ---------------------------------------------------------------------------------------------- branchement

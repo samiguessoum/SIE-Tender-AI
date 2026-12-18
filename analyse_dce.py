@@ -1464,7 +1464,9 @@ def appliquer_champs(resultat: dict, champs: dict) -> dict:
         if c.get('valeur') not in (None, ''):
             f['valeur_dce'] = f.get('valeur') if f.get('statut') == 'extrait' else None
             f['valeur'], f['statut'], f['corrige'] = c['valeur'], 'extrait', True
-            if not f.get('source'):
+            if c.get('source'):          # proposée par l'IA, acceptée par SIE : la source citée est gardée
+                f['source'], f['page'], f['ia'] = c['source'], c.get('page'), True
+            elif not f.get('source'):
                 f['saisie'] = True
             if k in ('date_limite', 'date_limite_questions'):
                 f['iso'] = date_iso(c['valeur'])

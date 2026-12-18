@@ -99,3 +99,25 @@ def test_articles_manquants_envoie_les_designations_sans_prix():
         assert False
     except ValueError:
         pass
+
+
+def test_completer_les_informations_exige_la_preuve():
+    import analyse_ia as I
+    ext = [{'texte': "Le délai d'exécution des travaux est fixé à vingt-quatre (24) mois y compris période de préparation.", 'source': 'DCE/RC.pdf', 'page': 7},
+           {'texte': 'Consultation n° 2026PFTVXNRBON - Rénovation énergétique', 'source': 'DCE/RC.pdf', 'page': 1}]
+    props, rejetes = I.verifier_champs({'champs': [
+        {'cle': 'delai_execution', 'valeur': '24 mois', 'source': 'S1', 'citation': "délai d'exécution des travaux est fixé à vingt-quatre (24) mois"},
+        {'cle': 'reference', 'valeur': '2026PFTVXNRBON', 'source': 'S2', 'citation': 'Consultation n° 2026PFTVXNRBON'},
+        {'cle': 'validite_offres', 'valeur': '120 jours', 'source': 'S1', 'citation': 'validité des offres de 120 jours'},   # inventé
+        {'cle': 'objet', 'valeur': 'Rénovation', 'source': 'S9', 'citation': 'x'},                                          # extrait inexistant
+        {'cle': 'acheteur', 'valeur': 'UPEC', 'source': 'S2', 'citation': 'Consultation'}]},                                # hors liste demandée
+        ['delai_execution', 'reference', 'validite_offres', 'objet'], ext)
+    assert {p['cle']: p['valeur'] for p in props} == {'delai_execution': '24 mois', 'reference': '2026PFTVXNRBON'}
+    assert props[0]['page'] == 7 and rejetes == 2
+
+
+def test_citation_trop_courte_refusee():
+    import analyse_ia as I
+    ext = [{'texte': 'Le marché est traité à prix global et forfaitaire. Les variantes ne sont pas autorisées.', 'source': 'RC', 'page': 2}]
+    props, rej = I.verifier_champs({'champs': [{'cle': 'variantes', 'valeur': 'Non autorisées', 'source': 'S1', 'citation': 'x'}]}, ['variantes'], ext)
+    assert not props and rej == 1
