@@ -93,8 +93,6 @@ EOF
     dc exec app python outils/compte_local.py "$ident" --role admin --nom "$nom"
   fi
   echo; cmd_proxy
-  echo; info "Sauvegarde automatique chaque nuit à 3 h (à ajouter avec crontab -e) :"
-  echo "  0 3 * * * $(pwd)/sie.sh sauvegarder >> $(pwd)/sauvegardes/journal.txt 2>&1"
 }
 
 # ----------------------------------------------------------------------------------------------- mise à jour
